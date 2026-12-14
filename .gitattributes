@@ -1,0 +1,8 @@
+# ---------------------------------------------------------------------------
+# line endings
+# ---------------------------------------------------------------------------
+# Git stores and checks out every file byte for byte, whatever core.autocrlf
+# says: a clone holds exactly the files of the release. With core.autocrlf
+# true, the default of Git for Windows, a clone would otherwise get the shell
+# scripts with CRLF, and bash fails on them.
+* -text

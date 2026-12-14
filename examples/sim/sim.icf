@@ -1,0 +1,22 @@
+/*
+ * Copyright (c) 2026 Tim Wensky
+ * SPDX-License-Identifier: MIT
+ *
+ * the memory of an image for the simulator: 1 MB for the code, 8 MB of RAM.
+ * the heap of the kernel is a variable of the kernel and lies in the RAM like
+ * every other; HEAP is the heap of the C library, which the examples do not
+ * use but the library may
+ */
+define memory mem with size = 4G;
+define region ROM = mem:[from 0x00000000 to 0x000FFFFF];
+define region RAM = mem:[from 0x20000000 to 0x207FFFFF];
+
+define block CSTACK with alignment = 8, size = 0x4000 { };
+define block HEAP   with alignment = 8, size = 0x8000 { };
+
+initialize by copy { readwrite };
+do not initialize  { section .noinit };
+
+place at address mem:0x00000000 { readonly section .intvec };
+place in ROM { readonly };
+place in RAM { readwrite, block CSTACK, block HEAP };

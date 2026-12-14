@@ -1,0 +1,219 @@
+// Copyright (c) 2026 Tim Wensky
+// SPDX-License-Identifier: MIT
+//
+// C-SPY macro for the examples in the simulator.
+//
+// INTERRUPTS
+//
+// the simulator raises an interrupt only when this macro orders it: writing
+// the pending bit of the NVIC raises nothing, and the SysTick does not count
+// on its own. an ordered interrupt, on the other hand, comes whether or not it
+// is enabled. the macro therefore watches the registers the program writes and
+// orders an interrupt exactly while it is enabled, as on hardware:
+//
+//   SysTick   while ENABLE and TICKINT are set in SysTick->CTRL, every
+//             10 000 cycles - the tick of the kernel
+//   EXTI0     while IRQn 6 is enabled in the NVIC, every 30 000 cycles
+//   EXTI1     while IRQn 7 is enabled in the NVIC, every 70 000 cycles
+//
+// the simulator keeps ISER0 and ICER0 of the NVIC as plain memory: a write of
+// a set bit to ISER0 replaces what was there instead of adding to it, and
+// ICER0 clears nothing. the macro therefore keeps the enable bits of IRQn 0
+// to 31 itself - a one written to ISER0 sets the bit, a one written to ICER0
+// clears it - and writes them back into both registers, which on hardware
+// both read the enabled interrupts. the kernel reads ISER0 to save the state
+// it restores after a critical section.
+//
+// a kernel object with a registered interrupt disables it in the NVIC for the
+// length of its critical section (ICER) and enables it again (ISER). the
+// macro keeps the beat of the interrupt across that: it orders it anew at the
+// next point of its period, and at once when a point fell into the disabled
+// time - on hardware the pending bit would hold it until it is enabled again.
+//
+// the macro cancels an order only from a task, never from inside a handler:
+// cancelling the interrupt the simulator is executing, or one a more urgent
+// handler has interrupted, leaves the simulator unable to take PendSV again.
+// inside a handler nothing needs it either - the handler itself cannot be
+// interrupted by its own interrupt, and protection against a more urgent one
+// is EnableCoreLock(), which works through BASEPRI (user manual, §3.4).
+//
+// the device interrupts need the device description of the STM32L4R5ZI, which
+// run.sh passes. an ordered interrupt stays pending until it is taken, and
+// BASEPRI and PRIMASK hold it back.
+//
+// __orderInterrupt( name, first, repeat, variance, infinite hold, hold, probability )
+//
+// BASEPRI_MAX
+//
+// the simulator also ignores MSR BASEPRI_MAX, the instruction every lock of the
+// kernel raises BASEPRI with. basepriMax() below does what it does on hardware;
+// run.sh appends basepriMaxSetup(), written by basepri_max.py, which puts a
+// breakpoint on every such instruction of the image that calls basepriMax()
+// and never stops. writing BASEPRI instead would not do: a weaker lock nested
+// in a stronger one would lower BASEPRI, and an interrupt could enter a section
+// the kernel holds locked.
+
+__var tickOn;
+__var tickId;
+
+__var nvicEnabled;
+__var nvicBusy;
+
+__var exti0On;
+__var exti0Id;
+__var exti0Next;
+__var exti0Off;
+
+__var exti1On;
+__var exti1Id;
+__var exti1Next;
+__var exti1Off;
+
+// SysTick->CTRL was written
+sysTickControl()
+{
+    __var on;
+
+    on = ( ( __readMemory32( 0xE000E010, "Memory" ) & 3 ) == 3 );
+
+    if( on && !tickOn )
+    {
+        tickId = __orderInterrupt( "SysTick", #CYCLECOUNTER + 10000, 10000, 0, 1, 0, 100 );
+        tickOn = 1;
+    }
+    else if( !on && tickOn )
+    {
+        __cancelInterrupt( tickId );
+        tickOn = 0;
+    }
+}
+
+// the first point of the period from now on: next is the first point of the
+// last order, off when the interrupt was disabled (0: never ordered yet)
+nextPoint( next, off, period )
+{
+    __var now;
+
+    now = #CYCLECOUNTER;
+
+    if( next == 0 )
+    {
+        return now + period;
+    }
+
+    while( next <= off )
+    {
+        next = next + period;
+    }
+
+    if( next <= now )
+    {
+        return now + 1;         // came due while disabled: taken at once
+    }
+
+    return next;
+}
+
+// ISER0 was written: the ones in it enable
+iserWritten()
+{
+    if( !nvicBusy )
+    {
+        nvicEnabled = nvicEnabled | __readMemory32( 0xE000E100, "Memory" );
+        nvicControl();
+    }
+}
+
+// ICER0 was written: the ones in it disable
+icerWritten()
+{
+    if( !nvicBusy )
+    {
+        nvicEnabled = nvicEnabled & ~__readMemory32( 0xE000E180, "Memory" );
+        nvicControl();
+    }
+}
+
+// orders or cancels the interrupts of the examples after the enable bits
+// changed, and lets both registers read the enabled interrupts
+nvicControl()
+{
+    __var iser;
+
+    nvicBusy = 1;                   // these writes call the breakpoints as well
+    __writeMemory32( nvicEnabled, 0xE000E100, "Memory" );
+    __writeMemory32( nvicEnabled, 0xE000E180, "Memory" );
+    nvicBusy = 0;
+
+    iser = nvicEnabled;
+
+    if( ( ( iser & ( 1 << 6 ) ) != 0 ) && !exti0On )
+    {
+        exti0Next = nextPoint( exti0Next, exti0Off, 30000 );
+        exti0Id   = __orderInterrupt( "EXTI0", exti0Next, 30000, 0, 1, 0, 100 );
+        exti0On   = 1;
+    }
+    else if( ( ( iser & ( 1 << 6 ) ) == 0 ) && exti0On && ( #IPSR == 0 ) )
+    {
+        __cancelInterrupt( exti0Id );
+        exti0Off = #CYCLECOUNTER;
+        exti0On  = 0;
+    }
+
+    if( ( ( iser & ( 1 << 7 ) ) != 0 ) && !exti1On )
+    {
+        exti1Next = nextPoint( exti1Next, exti1Off, 70000 );
+        exti1Id   = __orderInterrupt( "EXTI1", exti1Next, 70000, 0, 1, 0, 100 );
+        exti1On   = 1;
+    }
+    else if( ( ( iser & ( 1 << 7 ) ) == 0 ) && exti1On && ( #IPSR == 0 ) )
+    {
+        __cancelInterrupt( exti1Id );
+        exti1Off = #CYCLECOUNTER;
+        exti1On  = 0;
+    }
+}
+
+// MSR BASEPRI_MAX, as on hardware: raises BASEPRI to value, unless value is 0
+// or less urgent than BASEPRI already is. returns 0: the breakpoint goes on
+basepriMax( value )
+{
+    __var now;
+
+    value = value & 0xFF;
+    now   = #BASEPRI;
+
+    if( ( value != 0 ) && ( ( now == 0 ) || ( value < now ) ) )
+    {
+        #BASEPRI = value;
+    }
+
+    return 0;
+}
+
+execUserSetup()
+{
+    tickOn      = 0;
+    nvicEnabled = 0;
+    nvicBusy    = 0;
+    exti0On   = 0;
+    exti0Next = 0;
+    exti0Off  = 0;
+    exti1On   = 0;
+    exti1Next = 0;
+    exti1Off  = 0;
+
+    basepriMaxSetup();
+
+    __enableInterrupts();
+
+    __setSimBreak( "0xE000E010", "W", "sysTickControl()" );
+    __setSimBreak( "0xE000E100", "W", "iserWritten()" );
+    __setSimBreak( "0xE000E180", "W", "icerWritten()" );
+}
+
+// prints the simulated cycle count when the session ends
+execUserExit()
+{
+    __message "CYCLES ", #CYCLECOUNTER;
+}

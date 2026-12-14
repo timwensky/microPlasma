@@ -1,0 +1,22 @@
+/*
+ * Copyright (c) 2026 Tim Wensky
+ * SPDX-License-Identifier: MIT
+ *
+ * the memory of the STM32L4S5 / STM32L4R5 for the measurements: 2 MB of
+ * flash, SRAM1 to SRAM3 as one block of 640 KB. the heap of the kernel is a
+ * variable of the kernel and lies in the RAM like every other; HEAP is the
+ * heap of the C library, which the measurements do not use
+ */
+define memory mem with size = 4G;
+define region ROM = mem:[from 0x08000000 to 0x081FFFFF];
+define region RAM = mem:[from 0x20000000 to 0x2009FFFF];
+
+define block CSTACK with alignment = 8, size = 0x2000 { };
+define block HEAP   with alignment = 8, size = 0x2000 { };
+
+initialize by copy { readwrite };
+do not initialize  { section .noinit };
+
+place at address mem:0x08000000 { readonly section .intvec };
+place in ROM { readonly };
+place in RAM { readwrite, block CSTACK, block HEAP };
