@@ -11,7 +11,7 @@ mP::queue<std::string>          log( 8 );
 mP::queue< mP::queue<int> >     channels( 4 );   // a queue of queues, unremarkable
 ```
 
-Version 2.0.0 · MIT licence · [User manual](doc/microPlasma_UserManual.pdf)
+Version 2.0.0 · MIT licence · [User manual](doc/microPlasma_UserManual.pdf) · [microplasma.io](https://microplasma.io)
 
 ---
 
