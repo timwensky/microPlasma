@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copyright (c) 2026 Tim Wensky
+  SPDX-License-Identifier: MIT
+
+  the description of the CMSIS-Pack of microPlasma. the pack itself hangs at the
+  release of the kernel; Werkzeuge/Pack/pack.py builds and checks it.
+
+  the version of the pack is that of the kernel. a change of the packaging
+  alone raises its last number only, the components keep the version of the
+  kernel. the version of the configuration files rises only with their content
+-->
+<package schemaVersion="1.7.56" xmlns:xs="http://www.w3.org/2001/XMLSchema-instance" xs:noNamespaceSchemaLocation="https://raw.githubusercontent.com/Open-CMSIS-Pack/Open-CMSIS-Pack-Spec/v1.7.56/schema/PACK.xsd">
+  <vendor>WyEASE</vendor>
+  <name>microPlasma</name>
+  <description overview="Overview.md">C++ real-time kernel for Arm Cortex-M3, M4 and M7: objects, not blobs of bytes, travel through its queues</description>
+  <url>https://github.com/timwensky/microPlasma/raw/main/</url>
+  <supportContact>wy@microplasma.io</supportContact>
+  <license>LICENSE</license>
+  <licenseSets>
+    <licenseSet id="mit" default="true">
+      <license name="LICENSE" title="MIT License" spdx="MIT"/>
+    </licenseSet>
+  </licenseSets>
+  <repository type="git">https://github.com/timwensky/microPlasma.git</repository>
+
+  <releases>
+    <release version="2.0.0" date="2026-12-15" tag="v2.0.0" url="https://github.com/timwensky/microPlasma/releases/download/v2.0.0/WyEASE.microPlasma.2.0.0.pack">
+      First pack: microPlasma 2.0.0 and its add-on library microPlasma-add 2.0.0
+    </release>
+  </releases>
+
+  <keywords>
+    <keyword>RTOS</keyword>
+    <keyword>kernel</keyword>
+    <keyword>real-time</keyword>
+    <keyword>C++</keyword>
+    <keyword>microPlasma</keyword>
+  </keywords>
+
+  <requirements>
+    <packages>
+      <package vendor="ARM" name="CMSIS" version="5.0.0"/>
+    </packages>
+  </requirements>
+
+  <conditions>
+    <condition id="IAR">
+      <require Tcompiler="IAR"/>
+    </condition>
+    <condition id="GCC">
+      <require Tcompiler="GCC"/>
+    </condition>
+    <condition id="Compiler">
+      <description>IAR or GCC: the compilers microPlasma is built and run with</description>
+      <accept condition="IAR"/>
+      <accept condition="GCC"/>
+    </condition>
+
+    <!-- one configuration per value of mP_CORTEX_Mx -->
+    <condition id="CM3">
+      <description>Cortex-M3, and Cortex-M4 without FPU, which the kernel takes as 3</description>
+      <accept Dcore="Cortex-M3"/>
+      <accept Dcore="Cortex-M4" Dfpu="NO_FPU"/>
+    </condition>
+    <condition id="CM4F">
+      <description>Cortex-M4 with FPU</description>
+      <require Dcore="Cortex-M4" Dfpu="FPU"/>
+    </condition>
+    <condition id="CM7F">
+      <description>Cortex-M7 with FPU</description>
+      <accept Dcore="Cortex-M7" Dfpu="SP_FPU"/>
+      <accept Dcore="Cortex-M7" Dfpu="DP_FPU"/>
+    </condition>
+
+    <condition id="Core">
+      <description>Cortex-M3, M4 or M7 with IAR or GCC, and the CMSIS core headers</description>
+      <accept condition="CM3"/>
+      <accept condition="CM4F"/>
+      <accept condition="CM7F"/>
+      <require condition="Compiler"/>
+      <require Cclass="CMSIS" Cgroup="CORE"/>
+    </condition>
+    <condition id="With Core">
+      <description>The kernel itself</description>
+      <require Cclass="RTOS" Cgroup="Core" Cbundle="microPlasma"/>
+    </condition>
+  </conditions>
+
+  <components>
+    <bundle Cbundle="microPlasma" Cclass="RTOS" Cversion="2.0.0">
+      <description>microPlasma, a C++ real-time kernel</description>
+      <doc>kernel/doc/microPlasma_UserManual.pdf</doc>
+
+      <component Cgroup="Core" condition="Core">
+        <description>The kernel: tasks, timers, queues, locks, signalling, waiting on several objects, heap</description>
+        <RTE_Components_h>
+          #define RTE_RTOS_microPlasma_CORE       /* RTOS microPlasma Core */
+        </RTE_Components_h>
+        <files>
+          <file category="include"   name="kernel/"/>
+          <file category="include"   name="kernel/inc/"/>
+          <file category="header"    name="kernel/microPlasma.hpp"/>
+          <file category="sourceCpp" name="kernel/microPlasma.cpp"/>
+          <file category="sourceAsm" name="kernel/src/microIAR.s" condition="IAR"/>
+          <file category="sourceAsm" name="kernel/src/microGCC.S" condition="GCC"/>
+
+          <file category="header"    name="cfg/M3/microPlasma_cfg.hpp" attr="config" version="1.0.0" condition="CM3"/>
+          <file category="header"    name="cfg/M4/microPlasma_cfg.hpp" attr="config" version="1.0.0" condition="CM4F"/>
+          <file category="header"    name="cfg/M7/microPlasma_cfg.hpp" attr="config" version="1.0.0" condition="CM7F"/>
+
+          <file category="sourceCpp" name="template/main.cpp" attr="template" select="microPlasma: two tasks and a queue of std::string"/>
+          <file category="doc"       name="kernel/doc/microPlasma_UserManual.pdf"/>
+        </files>
+      </component>
+
+      <component Cgroup="C Library Locks" condition="With Core">
+        <description>Locks for malloc() and local statics of the C library, only for applications that use them from several tasks</description>
+        <files>
+          <file category="sourceCpp" name="kernel/src/syslockIAR.cpp" condition="IAR"/>
+          <file category="sourceCpp" name="kernel/src/syslockGCC.cpp" condition="GCC"/>
+        </files>
+      </component>
+
+      <component Cgroup="Add-on" condition="With Core">
+        <description>mA:: smart pointers, containers, streams, channels and a serialiser, header by header</description>
+        <RTE_Components_h>
+          #define RTE_RTOS_microPlasma_ADDON      /* RTOS microPlasma Add-on */
+        </RTE_Components_h>
+        <files>
+          <file category="include" name="add/"/>
+          <file category="doc"     name="add/README.md"/>
+        </files>
+      </component>
+    </bundle>
+  </components>
+</package>

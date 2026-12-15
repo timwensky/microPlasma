@@ -28,10 +28,10 @@
  *
  * microPlasma configuration file
  *
- * !!! WARNING !!!
- * NEVER modify this file directly in the __Libraries\...\cfg directory!
- * Branch the share link in the project's Libraries\...\cfg directory and
- * modify it in there.
+ * this file is the template of the configuration. every project keeps a copy
+ * of its own and edits that one, never the template: several switches change
+ * the layout of control blocks, so the kernel, the application and every
+ * library built against it must see the same copy, the assembler included
  *
  ******************************************************************************/
 #ifndef __microPlasma_cfg_HPP__
@@ -160,7 +160,8 @@
                                                                                 //    the user must provide the heap memory:
                                                                                 //    uint8_t applicationHeap[mP_APPLICATION_HEAP];
 
-#define mP_NVIC_HIGHEST_PRIORITY                        8                       // the highest interrupt priority which can be used by ISR's using the microPlasma API
+#define mP_NVIC_HIGHEST_PRIORITY                        ( ( 1u << __NVIC_PRIO_BITS ) / 2 )
+                                                                                // the highest interrupt priority which can be used by ISR's using the microPlasma API
                                                                                 // lower number = higher priority
                                                                                 // must be > 0; may be equal to mP_NVIC_SYSTEM_PRIORITY,
                                                                                 // but never less urgent
@@ -170,19 +171,27 @@
                                                                                 // EnableCoreLock() on it - otherwise the more urgent ISR can
                                                                                 // interrupt the less urgent one in the middle of an operation
 
-#define mP_NVIC_SYSTEM_PRIORITY                         14                      // the interrupt priority that locks the scheduler & the system tick interrupts
-#define mP_NVIC_SCHEDULER_PRIORITY                      15                      // the interrupt priority that locks the scheduler interrupt
+#define mP_NVIC_SYSTEM_PRIORITY                         ( ( 1u << __NVIC_PRIO_BITS ) - 2 )
+                                                                                // the interrupt priority that locks the scheduler & the system tick interrupts
+#define mP_NVIC_SCHEDULER_PRIORITY                      ( ( 1u << __NVIC_PRIO_BITS ) - 1 )
+                                                                                // the interrupt priority that locks the scheduler interrupt
                                                                                 // SYSTEM may be equal to SCHEDULER, but never less urgent
                                                                                 //
-                                                                                // all three priorities above must fit into the NVIC priority bits
-                                                                                // implemented by the device, i.e. none may exceed
-                                                                                // ( 1 << __NVIC_PRIO_BITS ) - 1
-                                                                                // example: 4 bits -> 0..15, 3 bits -> 0..7
+                                                                                // the template derives the priorities from the priority bits the device
+                                                                                // implements, __NVIC_PRIO_BITS of its header:
+                                                                                //    4 bits (STM32): HIGHEST 8, LOWEST 13, SYSTEM 14, SCHEDULER 15
+                                                                                //    3 bits        : HIGHEST 4, LOWEST  5, SYSTEM  6, SCHEDULER  7
+                                                                                // a project may name numbers instead. all three priorities above must
+                                                                                // fit into these bits, i.e. none may exceed ( 1 << __NVIC_PRIO_BITS ) - 1
                                                                                 // a value that does not fit is silently truncated when written to
                                                                                 // BASEPRI, which disables the affected lock. all rules above are
                                                                                 // enforced by static_assert in 00_mC_lock.hpp
+                                                                                // CAUTION, not enforced: SCHEDULER must be the least urgent priority of the
+                                                                                //          device. a smaller number compiles, but then an interrupt may
+                                                                                //          preempt PendSV in the middle of a task switch
 
-#define mP_NVIC_LOWEST_PRIORITY                         13                      // the lowest interrupt priority which is higher than the scheduler & system tick priorities
+#define mP_NVIC_LOWEST_PRIORITY                         ( ( 1u << __NVIC_PRIO_BITS ) - 3 )
+                                                                                // the lowest interrupt priority which is higher than the scheduler & system tick priorities
                                                                                 // for convenience only, this value is not used by microPlasma
 
 #define mP_NVIC_MAX_IxER                                0                       // the number of ISER & ICER registers used by the NVIC
