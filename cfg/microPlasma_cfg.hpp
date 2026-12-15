@@ -260,13 +260,12 @@
                                                                                 // CAUTION: with mP_HEAP_SIZE = 0 there is nothing to recycle: set 0 here
                                                                                 //          as well, otherwise every free only waits for the idle task
 
-#define mP_ENABLE_STATIC_RECYCLE                        0                       // 0: heap static memory block recycle disabled
-                                                                                // 1: heap static memory block recycle enabled
-                                                                                // the static block recycle is a special strategy to handle static memory
-                                                                                // blocks which are freed during runtime will not have a negative impact
-                                                                                // on the memory allocation O(1) performance at the cost that
-                                                                                // that freed static blocks might not be available anymore. The complete
-                                                                                // strategy is explained in detail in 01_mC_heap.hpp
+#define mP_ENABLE_STATIC_RECYCLE                        0                       // 0: a static block freed at run time returns to the common heap
+                                                                                // 1: it goes into a pool that only static allocations draw from. it leaves
+                                                                                //    no hole in front of the dynamic memory, so allocation keeps its
+                                                                                //    typical O(1). the cost: new never gets the memory in the pool back.
+                                                                                //    it suits blocks that are created again in the same sizes, with
+                                                                                //    changing sizes the pool only grows. explained in 01_mC_heap.hpp
                                                                                 // requires mP_HEAP_SIZE > 0: without the microPlasma heap there is no
                                                                                 // static region, staticalloc() is plain malloc() and there is nothing
                                                                                 // to recycle. the combination is rejected by a static_assert.
