@@ -317,9 +317,11 @@
 #define mP_SUPPORT_INTEGRAL_BUFFER                      0                       // 0, 1: integral buffering disabled
                                                                                 // n   : ring buffer with n entries
 
-#define mP_SUPPORT_MUTEX                                0                       // 0: an object lock is broken by the scheduler as soon as its owner
-                                                                                //    enters a blocking state. mP::mutex compiles but behaves exactly
-                                                                                //    like mP::lock - do not hold either across a blocking call
+#define mP_SUPPORT_MUTEX                                0                       // whether an mP::mutex is kept while its owner blocks. an mP::lock is
+                                                                                // not, whatever this switch says: it is broken when its owner is blocked
+                                                                                // and another task asks for it
+                                                                                // 0: mP::mutex compiles but behaves exactly like mP::lock - do not hold
+                                                                                //    either across a blocking call
                                                                                 // 1: objects created with mC::create::mutex keep their lock while the
                                                                                 //    owner blocks; the scheduler skips to the next ready task instead.
                                                                                 //    only in this mode does mP::mutex provide mutual exclusion across

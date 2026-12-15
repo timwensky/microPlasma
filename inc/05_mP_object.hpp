@@ -318,8 +318,9 @@ class object: protected mC::microCore
          * mP::lock does: returns when the calling task owns it, never otherwise -
          * there is no timeout. a task that already owns it only counts up.
          *
-         * with mP_SUPPORT_MUTEX 0 the lock is broken as soon as its owner blocks; see
-         * mP::lock. a cycle of locks between two tasks stops the scheduler.
+         * the lock is broken when its owner is blocked and another task asks for it,
+         * see mP::lock. only an object created with mC::create::mutex is kept, with
+         * mP_SUPPORT_MUTEX 1. a cycle of locks between two tasks stops the scheduler.
          */
         mP_INLINE
         void Lock()
@@ -785,10 +786,11 @@ class object: protected mC::microCore
  *
  * BREAKING THE LOCK IS A FEATURE
  *
- * with mP_SUPPORT_MUTEX == 0 the scheduler BREAKS the lock as soon as its
- * owner enters a blocking state. that is not a limitation to work around - it
- * is what lets a task decide something atomically and then block on the
- * result without holding anybody up.
+ * the scheduler BREAKS the lock when its owner is blocked and another task
+ * asks for it. mP_SUPPORT_MUTEX makes no difference here: the switch only
+ * decides whether an mP::mutex is kept. that is not a limitation to work
+ * around - it is what lets a task decide something atomically and then block
+ * on the result without holding anybody up.
  *
  * the receiving side:
  *
