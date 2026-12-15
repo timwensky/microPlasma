@@ -29,9 +29,9 @@
  * two tasks of the same priority compute without ever waiting.
  *
  * what it shows:
- *   - with mP_ENABLE_TIMESLICE (on in the template configuration, one tick
- *     long) the tick switches between ready tasks of the same priority: both
- *     make progress
+ *   - with mP_ENABLE_TIMESLICE (switched on for this example, one tick long)
+ *     the tick switches between ready tasks of the same priority: both make
+ *     progress
  *   - a more urgent task still runs whenever it is ready
  *
  * what to watch:
@@ -39,7 +39,7 @@
  *     computes from the very start keeps the clock standing: here both wait
  *     one tick first
  *
- * config: (none)
+ * config: mP_ENABLE_TIMESLICE=1
  *
  ******************************************************************************/
 #include "microPlasma.hpp"

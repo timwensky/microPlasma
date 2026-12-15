@@ -60,6 +60,7 @@ for you. If you want one that gets out of the way, read on.
 | **Start-up** | no initialisation call — the kernel brings itself up before `main()`, so a primitive can be declared anywhere |
 | **Memory** | a heap with a static/dynamic split, O(1) allocation, an optional garbage collector in two flavours |
 | **`mA::` add-on** | smart pointers, containers, streams, channels, a serialiser — opt-in, per header, in a repository of its own: [`microPlasma-add`](https://github.com/timwensky/microPlasma-add) |
+| **File system** | microFS: power-fail safe, a checksum on every block, for SD, eMMC, SLC NAND and battery-backed RAM — in a repository of its own under GPL-3.0 or a commercial licence: [`microFS`](https://github.com/timwensky/microFS) |
 
 ### No initialisation call
 
@@ -101,8 +102,8 @@ mP::queue<uint8_t>  rx( 64 );
 rx.RegisterIRQn( USART1_IRQn );     // the only interrupt rx ever holds back
 ```
 
-At 120 MHz such an interrupt waits 58 cycles on average and 370 at most,
-against 83 and 409 in a kernel that masks everything below its barrier — see
+At 120 MHz such an interrupt waits 53 cycles on average and 298 at most,
+against 81 and 407 in a kernel that masks everything below its barrier — see
 §3.4 of the manual.
 
 ## What it costs
@@ -113,11 +114,11 @@ programs to measure them yourself.
 
 | | cycles | µs |
 |---|---:|---:|
-| a semaphore waking a more urgent task | 441 | 3.7 |
-| from the interrupt to the task its handler wakes | 517 | 4.3 |
-| latency of an interrupt above the barrier of the kernel, at most | 56 | 0.5 |
-| latency of an interrupt below the barrier, on average | 58 | 0.5 |
-| a tick, however many tasks wait | 79 | 0.7 |
+| a semaphore waking a more urgent task | 434 | 3.6 |
+| from the interrupt to the task its handler wakes | 522 | 4.4 |
+| latency of an interrupt above the barrier of the kernel, at most | 55 | 0.5 |
+| latency of an interrupt below the barrier, on average | 53 | 0.4 |
+| a tick, however many tasks wait | 43 | 0.4 |
 
 A task switch costs the same however many priorities hold ready tasks, and
 the kernel never holds back an interrupt above its barrier, however busy it

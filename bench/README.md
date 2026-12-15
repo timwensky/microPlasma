@@ -22,7 +22,7 @@ same compiler; the comparison is at the end of this page.
 | Primitives | every primitive without contention: give and take, lock and unlock, set and wait |
 | Locks with a waiting task | `mP::lock` and `mP::mutexslim` held by a less urgent task while a more urgent one asks for them: handing over to the holder, back to the waiting task, and the whole wait while a third task between them wants to compute |
 | Data transfer | queue (`uint32_t`, 64 bytes, a moved `std::string`), mailbox, stack, dynqueue, list, mempool |
-| The heap | `new` and `delete` of 16, 128 and 1024 bytes, each timed by itself; `delete` while the garbage list is full; `new` with holes in front of the free block |
+| The heap | `new` and `delete` of 16, 128 and 1024 bytes, each timed by itself; `new` with holes in front of the free block; with the garbage collection in deferred mode also `delete` while its list is full |
 | `select()` | over 2, 4 and 8 queues, the item in the first or the last; sending the item into a watched queue; a task waiting in `select()` over 2 and 8 queues woken by a send into the last, and its whole round; over 8 queues with a false alarm in each of the seven before the one with the item; over 2 queues, the first holding two items, while a more urgent task waits on the same selector for another queue |
 | Time | the cost of a tick with 0, 1, 8, 32 waiting tasks; the interval between wake-ups of `DelayUntil()` and of a timer |
 | Scheduling | the task switch with 1, 2, 8, 28 priorities holding ready tasks |
@@ -93,20 +93,21 @@ core; the µs column is the mean.
 
 | | cycles | µs |
 |---|---:|---:|
-| `Yield()` to a task of the same priority | 142 | 1.18 |
+| `Yield()` to a task of the same priority | 141 | 1.18 |
 | `Yield()` with no other task of the same priority ready | 29 | 0.24 |
-| a semaphore waking a more urgent task | 441 | 3.68 |
-| the same, both tasks using the FPU | 540 | 4.50 |
-| a queue waking a more urgent task, the whole round until it waits again | 1207 | 10.06 |
-| from the interrupt to the task its handler wakes | 517 | 4.31 |
-| latency of an interrupt above the barrier, at most | 56 | 0.47 |
-| latency of an interrupt below the barrier, mean | 58 | 0.48 |
+| a semaphore waking a more urgent task | 434 | 3.62 |
+| the same, both tasks using the FPU | 544 | 4.53 |
+| a queue waking a more urgent task, the whole round until it waits again | 1258 | 10.48 |
+| from the interrupt to the task its handler wakes | 522 | 4.35 |
+| latency of an interrupt above the barrier, at most | 55 | 0.46 |
+| latency of an interrupt below the barrier, mean | 53 | 0.44 |
 | an `mP::lock` handed back to a more urgent task waiting for it | 210 | 1.75 |
 | a semaphore released and taken, nobody waiting | 117 | 0.98 |
 | a `uint32_t` through a queue, nobody waiting | 189 | 1.57 |
-| `new`, 16, 128 or 1024 bytes | 82 | 0.68 |
-| `delete`, any size | 45 | 0.38 |
-| a tick, however many tasks wait | 79 | 0.66 |
+| `new`, 16, 128 or 1024 bytes, no block of its size waiting in the garbage lists | 106 | 0.88 |
+| `delete`, any size | 49 | 0.41 |
+| `new` and `delete` in turn, 32 bytes | 128 | 1.07 |
+| a tick, however many tasks wait | 43 | 0.36 |
 
 The smallest program with the kernel, two tasks and a semaphore, is 8 KB of
 code (see the end of the results).
@@ -132,58 +133,60 @@ code (see the end of the results).
   program. The other primitives leave it to the compiler, which inlines an
   operation or calls one shared copy of it depending on the program.
 - **The barrier.** An interrupt more urgent than `mP_NVIC_HIGHEST_PRIORITY` is
-  never held back by the kernel: its latency is 56 cycles at most at 120 MHz
+  never held back by the kernel: its latency is 55 cycles at most at 120 MHz
   and 43 at 80 MHz while two tasks keep the kernel busy - between 44 and 63
   over the runs; what varies is how much of its handler the cache still
   holds. One below the barrier, at `mP_NVIC_LOWEST_PRIORITY`, waits for the
   core lock of the kernel only - the lock of an object it does not use does
-  not mask it: 58 cycles on average and 370 at most at 120 MHz, 41 and 280 at
+  not mask it: 53 cycles on average and 298 at most at 120 MHz, 42 and 282 at
   80 MHz. Its maximum is the longest lock met during the run, not a bound.
   The period of the timer, 1 201 cycles, does not divide the tick: the
   interrupts meet every phase of what the kernel does once per tick.
 - **Locks with a waiting task.** When a more urgent task asks for an
   `mP::lock` a less urgent one holds, the holder runs on in its place after
-  188 cycles, and 210 cycles after `Unlock()` the waiting task runs on with
+  190 cycles, and 210 cycles after `Unlock()` the waiting task runs on with
   the lock. A third task between them does not get in: the wait is the rest
   of the hold and those two. `mP::mutexslim` suspends the waiting task instead
-  (457 cycles to the holder, 411 back) and lifts nobody, so a task between
-  them computes first and the waiting task waits for it as well: 5203 cycles
+  (471 cycles to the holder, 413 back) and lifts nobody, so a task between
+  them computes first and the waiting task waits for it as well: 5212 cycles
   against 1054 with `lock`, the task between them computing 3 000 cycles and
   the holder holding 500.
-- **The heap.** `new` takes 82 cycles for 16, 128 and 1024 bytes alike: it
-  searches the free list from its front for the first block large enough and
-  carves from its end, so its time depends on how many free blocks lie in
-  front of that one, not on the size. `delete` takes 45: with the garbage
-  collection of the template the block only goes into the garbage list, and
-  the idle task gives it back. Only while that list is full does a `delete`
-  give a block back itself, 153 cycles. Holes in front of the free block -
-  static objects deleted at run time and the stacks of tasks that end leave
-  them - make `new` walk past them: 343 cycles with 32 holes, about 8 for
-  each. The tasks of these measurements end with their group, so they are
-  created `SHORT_LIVED`: their stacks come from the dynamic end of the heap.
+- **The heap.** The garbage collection of the template is in recycle mode:
+  `delete` puts a block into the garbage list of its size, 49 cycles, and the
+  next `new` of that size takes it from there without searching the heap -
+  `new` and `delete` in turn cost 128 cycles together. A `new` that finds its
+  list empty takes 106 for 16, 128 and 1024 bytes alike: it searches the free
+  list of the heap from its front for the first block large enough and carves
+  from its end, so its time depends on how many free blocks lie in front of
+  that one, not on the size. Holes in front of it - static objects deleted at
+  run time and the stacks of tasks that end leave them - make it walk past
+  them: 367 cycles with 32 holes, about 8 for each. The manual has the
+  deferred mode beside it (§7.4). The tasks of these measurements end with
+  their group, so they are created `SHORT_LIVED`: their stacks come from the
+  dynamic end of the heap.
 - **Independent of the load.** A task switch costs the same with 1 or 28
   priorities holding ready tasks: the scheduler finds the most urgent one
   with a single instruction. A tick costs the same with 1 or 32 waiting
   tasks: they are sorted by their timeout, and the tick looks at the first.
 - **`Yield()`** with no other task of its priority ready returns after 29
   cycles, without a switch.
-- **The FPU.** Tasks that use it make a switch dearer by 82 cycles at least
-  and 99 on average at 120 MHz: the switch saves and restores its registers
+- **The FPU.** Tasks that use it make a switch dearer by 94 cycles at least
+  and 110 on average at 120 MHz: the switch saves and restores its registers
   as well.
-- **The whole round.** A queue that wakes a more urgent task costs 650 cycles
-  until the woken task has the item, and 1207 until the send returns: by then
+- **The whole round.** A queue that wakes a more urgent task costs 710 cycles
+  until the woken task has the item, and 1258 until the send returns: by then
   the woken task has taken the item and waits again. Through a semaphore it
-  is 441 and 942. A less urgent task is only made ready, no switch follows:
-  300 cycles for a semaphore, 418 for a queue, 320 for flags.
+  is 434 and 908. A less urgent task is only made ready, no switch follows:
+  306 cycles for a semaphore, 424 for a queue, 343 for flags.
 - **Periodic wake-ups.** `DelayUntil()` and a timer with a period of one tick
-  wake one tick apart on average, never more than 92 cycles off it.
+  wake one tick apart on average, never more than 102 cycles off it.
 - **`select()`** looks only at the sources whose bits are set: 907 cycles
-  over 2 queues with the item in the first, 1200 over 8, at 120 MHz - about
+  over 2 queues with the item in the first, 1201 over 8, at 120 MHz - about
   50 for each queue more. An empty queue before the one with the item adds
-  about 13: 1292 cycles over 8 with the item in the last. Sending the item
-  into a watched queue costs 451. A task waiting in `select()` has the item
-  1560 cycles after the send over 2 queues, 1642 over 8; the whole round
-  until it waits again is 2577 and 3037 cycles.
+  about 13: 1293 cycles over 8 with the item in the last. Sending the item
+  into a watched queue costs 449. A task waiting in `select()` has the item
+  1537 cycles after the send over 2 queues, 1627 over 8; the whole round
+  until it waits again is 2553 and 3028 cycles.
 
 ### Task switch
 
@@ -191,17 +194,17 @@ Cycles (120 MHz / 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `switch.yield` | 142 | 142 | 310 | 1.18 | 142 | 142 | 311 | 1.77 |
-| `switch.yield_alone` | 29 | 29 | 76 | 0.24 | 30 | 30 | 54 | 0.38 |
-| `switch.semaphore` | 441 | 441 | 620 | 3.67 | 373 | 373 | 503 | 4.66 |
-| `switch.semaphore_fpu` | 523 | 540 | 772 | 4.50 | 441 | 466 | 630 | 5.83 |
-| `switch.signal` | 493 | 493 | 690 | 4.11 | 394 | 394 | 524 | 4.92 |
-| `switch.notify` | 365 | 369 | 560 | 3.08 | 310 | 310 | 431 | 3.88 |
-| `switch.queue` | 633 | 650 | 846 | 5.42 | 506 | 511 | 641 | 6.39 |
-| `switch.mailbox` | 558 | 559 | 780 | 4.66 | 440 | 442 | 573 | 5.53 |
-| `switch.stack` | 540 | 541 | 757 | 4.51 | 432 | 435 | 587 | 5.44 |
-| `switch.dynqueue` | 602 | 627 | 1298 | 5.22 | 489 | 506 | 869 | 6.33 |
-| `switch.flags` | 512 | 513 | 689 | 4.28 | 415 | 416 | 542 | 5.20 |
+| `switch.yield` | 141 | 141 | 198 | 1.18 | 141 | 141 | 182 | 1.76 |
+| `switch.yield_alone` | 29 | 29 | 70 | 0.24 | 29 | 29 | 48 | 0.36 |
+| `switch.semaphore` | 430 | 434 | 557 | 3.62 | 359 | 359 | 461 | 4.49 |
+| `switch.semaphore_fpu` | 524 | 544 | 700 | 4.53 | 449 | 473 | 581 | 5.91 |
+| `switch.signal` | 496 | 496 | 626 | 4.13 | 399 | 401 | 507 | 5.01 |
+| `switch.notify` | 368 | 368 | 489 | 3.07 | 297 | 297 | 391 | 3.71 |
+| `switch.queue` | 706 | 710 | 833 | 5.92 | 540 | 540 | 634 | 6.75 |
+| `switch.mailbox` | 551 | 551 | 688 | 4.59 | 427 | 427 | 524 | 5.34 |
+| `switch.stack` | 576 | 580 | 712 | 4.83 | 447 | 451 | 545 | 5.64 |
+| `switch.dynqueue` | 587 | 610 | 1057 | 5.08 | 485 | 499 | 754 | 6.24 |
+| `switch.flags` | 531 | 535 | 676 | 4.46 | 426 | 426 | 522 | 5.33 |
 
 ### The whole round: a waiting task woken, the item taken, waiting again
 
@@ -209,15 +212,15 @@ Cycles (120 MHz / 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `cycle.semaphore` | 941 | 942 | 1169 | 7.85 | 788 | 789 | 937 | 9.86 |
-| `cycle.semaphore_fpu` | 1160 | 1174 | 1668 | 9.78 | 935 | 958 | 1332 | 11.97 |
-| `cycle.signal` | 1064 | 1065 | 1267 | 8.88 | 827 | 828 | 973 | 10.35 |
-| `cycle.notify` | 909 | 935 | 1131 | 7.79 | 741 | 765 | 909 | 9.56 |
-| `cycle.queue` | 1193 | 1207 | 1403 | 10.06 | 927 | 929 | 1060 | 11.61 |
-| `cycle.mailbox` | 1182 | 1183 | 1404 | 9.86 | 912 | 915 | 1056 | 11.44 |
-| `cycle.stack` | 1105 | 1171 | 1391 | 9.76 | 856 | 907 | 1058 | 11.34 |
-| `cycle.dynqueue` | 1115 | 1145 | 1868 | 9.54 | 879 | 899 | 1421 | 11.24 |
-| `cycle.flags` | 1142 | 1143 | 1328 | 9.53 | 893 | 894 | 1040 | 11.18 |
+| `cycle.semaphore` | 903 | 908 | 1101 | 7.57 | 757 | 758 | 871 | 9.47 |
+| `cycle.semaphore_fpu` | 1144 | 1161 | 1467 | 9.68 | 952 | 972 | 1194 | 12.15 |
+| `cycle.signal` | 1061 | 1062 | 1225 | 8.85 | 843 | 844 | 958 | 10.55 |
+| `cycle.notify` | 897 | 927 | 1097 | 7.72 | 714 | 745 | 850 | 9.31 |
+| `cycle.queue` | 1253 | 1258 | 1431 | 10.48 | 967 | 968 | 1068 | 12.10 |
+| `cycle.mailbox` | 1178 | 1179 | 1319 | 9.82 | 901 | 902 | 1001 | 11.28 |
+| `cycle.stack` | 1139 | 1190 | 1334 | 9.92 | 881 | 925 | 1023 | 11.56 |
+| `cycle.dynqueue` | 1073 | 1099 | 1589 | 9.16 | 870 | 886 | 1206 | 11.07 |
+| `cycle.flags` | 1148 | 1149 | 1301 | 9.57 | 912 | 914 | 1015 | 11.43 |
 
 ### Waking a less urgent task: no switch follows
 
@@ -225,14 +228,14 @@ Cycles (120 MHz / 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `ready.semaphore` | 300 | 300 | 300 | 2.50 | 229 | 229 | 229 | 2.86 |
-| `ready.signal` | 272 | 272 | 272 | 2.27 | 194 | 194 | 194 | 2.42 |
-| `ready.notify` | 249 | 249 | 249 | 2.08 | 186 | 186 | 186 | 2.33 |
-| `ready.queue` | 418 | 418 | 418 | 3.48 | 307 | 307 | 307 | 3.84 |
-| `ready.mailbox` | 360 | 360 | 360 | 3.00 | 257 | 257 | 257 | 3.21 |
-| `ready.stack` | 352 | 352 | 352 | 2.93 | 256 | 256 | 256 | 3.20 |
-| `ready.dynqueue` | 358 | 368 | 524 | 3.07 | 258 | 265 | 377 | 3.31 |
-| `ready.flags` | 320 | 320 | 320 | 2.67 | 243 | 243 | 243 | 3.04 |
+| `ready.semaphore` | 306 | 306 | 306 | 2.55 | 231 | 231 | 231 | 2.89 |
+| `ready.signal` | 267 | 267 | 267 | 2.23 | 201 | 201 | 201 | 2.51 |
+| `ready.notify` | 254 | 254 | 254 | 2.12 | 181 | 181 | 181 | 2.26 |
+| `ready.queue` | 424 | 424 | 424 | 3.53 | 316 | 316 | 316 | 3.95 |
+| `ready.mailbox` | 361 | 361 | 361 | 3.01 | 256 | 256 | 256 | 3.20 |
+| `ready.stack` | 381 | 381 | 381 | 3.17 | 273 | 273 | 273 | 3.41 |
+| `ready.dynqueue` | 376 | 389 | 593 | 3.24 | 279 | 289 | 443 | 3.61 |
+| `ready.flags` | 343 | 343 | 343 | 2.86 | 253 | 253 | 253 | 3.16 |
 
 ### Interrupts
 
@@ -241,9 +244,9 @@ Cycles (120 MHz / 80 MHz)
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `irq.entry` | 24 | 24 | 52 | 0.20 | 24 | 24 | 42 | 0.30 |
-| `irq.to_task` | 515 | 517 | 684 | 4.31 | 432 | 438 | 558 | 5.47 |
-| `irq.above_barrier` | 28 | 39 | 56 | 0.33 | 26 | 33 | 43 | 0.41 |
-| `irq.below_barrier` | 32 | 58 | 370 | 0.48 | 27 | 41 | 280 | 0.51 |
+| `irq.to_task` | 520 | 522 | 634 | 4.35 | 445 | 445 | 537 | 5.56 |
+| `irq.above_barrier` | 32 | 39 | 55 | 0.33 | 27 | 34 | 43 | 0.42 |
+| `irq.below_barrier` | 32 | 53 | 298 | 0.44 | 26 | 42 | 282 | 0.53 |
 
 ### Scheduling with more ready priorities
 
@@ -251,10 +254,10 @@ Cycles (120 MHz / 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `scaling.1_priority` | 120 | 120 | 277 | 1.00 | 120 | 120 | 277 | 1.50 |
-| `scaling.2_priorities` | 120 | 120 | 277 | 1.00 | 117 | 120 | 277 | 1.50 |
-| `scaling.8_priorities` | 119 | 120 | 189 | 1.00 | 120 | 120 | 173 | 1.50 |
-| `scaling.28_priorities` | 120 | 120 | 189 | 1.00 | 120 | 120 | 279 | 1.50 |
+| `scaling.1_priority` | 119 | 119 | 176 | 0.99 | 119 | 119 | 165 | 1.49 |
+| `scaling.2_priorities` | 119 | 119 | 155 | 0.99 | 119 | 119 | 166 | 1.49 |
+| `scaling.8_priorities` | 119 | 119 | 176 | 0.99 | 119 | 119 | 166 | 1.49 |
+| `scaling.28_priorities` | 119 | 119 | 173 | 0.99 | 119 | 119 | 166 | 1.49 |
 
 ### Cost of a tick
 
@@ -262,10 +265,10 @@ Cycles (120 MHz / 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `tick.0_waiting` | 75 | 75 | 163 | 0.62 | 75 | 75 | 117 | 0.94 |
-| `tick.1_waiting` | 79 | 79 | 159 | 0.66 | 79 | 79 | 119 | 0.99 |
-| `tick.8_waiting` | 79 | 79 | 159 | 0.66 | 79 | 79 | 119 | 0.99 |
-| `tick.32_waiting` | 79 | 79 | 159 | 0.66 | 79 | 79 | 119 | 0.99 |
+| `tick.0_waiting` | 39 | 39 | 88 | 0.33 | 39 | 39 | 64 | 0.49 |
+| `tick.1_waiting` | 43 | 43 | 94 | 0.36 | 43 | 43 | 68 | 0.54 |
+| `tick.8_waiting` | 43 | 43 | 94 | 0.36 | 43 | 43 | 68 | 0.54 |
+| `tick.32_waiting` | 43 | 43 | 94 | 0.36 | 43 | 43 | 68 | 0.54 |
 
 ### Periodic wake-ups: interval in cycles
 
@@ -273,8 +276,8 @@ Cycles (120 MHz / 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `time.delayuntil` | 119945 | 119999 | 120035 | 999.99 | 79955 | 79999 | 80053 | 999.99 |
-| `time.timer` | 119908 | 119999 | 120063 | 999.99 | 79934 | 79999 | 80063 | 999.99 |
+| `time.delayuntil` | 119957 | 119999 | 120052 | 999.99 | 79945 | 79999 | 80035 | 999.99 |
+| `time.timer` | 119937 | 119999 | 120086 | 999.99 | 79898 | 80000 | 80059 | 1000.00 |
 
 ### select()
 
@@ -282,19 +285,19 @@ Cycles (120 MHz / 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `select.send` | 451 | 451 | 626 | 3.76 | 336 | 336 | 467 | 4.20 |
-| `select.2_first` | 906 | 907 | 1129 | 7.56 | 685 | 686 | 845 | 8.57 |
-| `select.2_last` | 898 | 899 | 1097 | 7.49 | 693 | 694 | 839 | 8.68 |
-| `select.4_first` | 988 | 989 | 1192 | 8.24 | 771 | 772 | 918 | 9.65 |
-| `select.4_last` | 1024 | 1025 | 1237 | 8.54 | 801 | 802 | 958 | 10.03 |
-| `select.8_first` | 1197 | 1200 | 1442 | 10.00 | 955 | 957 | 1109 | 11.96 |
-| `select.8_last` | 1289 | 1292 | 1779 | 10.77 | 1041 | 1044 | 1513 | 13.05 |
-| `select.wake_2` | 1549 | 1560 | 1724 | 13.00 | 1191 | 1195 | 1324 | 14.94 |
-| `select.wake_8` | 1632 | 1642 | 1807 | 13.68 | 1272 | 1276 | 1405 | 15.95 |
-| `select.cycle_2` | 2565 | 2577 | 2800 | 21.48 | 1956 | 1962 | 2122 | 24.52 |
-| `select.cycle_8` | 3024 | 3037 | 3246 | 25.31 | 2340 | 2346 | 2496 | 29.32 |
-| `select.8_stale` | 2479 | 2483 | 2778 | 20.69 | 2188 | 2192 | 2373 | 27.40 |
-| `select.2_shared` | 704 | 705 | 923 | 5.88 | 538 | 539 | 704 | 6.74 |
+| `select.send` | 449 | 449 | 580 | 3.74 | 336 | 351 | 450 | 4.39 |
+| `select.2_first` | 906 | 907 | 1059 | 7.56 | 685 | 685 | 796 | 8.56 |
+| `select.2_last` | 896 | 897 | 1035 | 7.47 | 696 | 696 | 801 | 8.70 |
+| `select.4_first` | 990 | 991 | 1131 | 8.26 | 778 | 778 | 888 | 9.72 |
+| `select.4_last` | 1026 | 1027 | 1180 | 8.56 | 809 | 809 | 964 | 10.11 |
+| `select.8_first` | 1199 | 1201 | 1380 | 10.01 | 961 | 963 | 1101 | 12.04 |
+| `select.8_last` | 1291 | 1293 | 1774 | 10.78 | 1048 | 1050 | 1517 | 13.12 |
+| `select.wake_2` | 1536 | 1537 | 1668 | 12.81 | 1172 | 1173 | 1277 | 14.66 |
+| `select.wake_8` | 1626 | 1627 | 1750 | 13.56 | 1262 | 1263 | 1361 | 15.79 |
+| `select.cycle_2` | 2551 | 2553 | 2722 | 21.27 | 1933 | 1935 | 2057 | 24.19 |
+| `select.cycle_8` | 3025 | 3028 | 3173 | 25.23 | 2330 | 2332 | 2437 | 29.15 |
+| `select.8_stale` | 2480 | 2483 | 2636 | 20.69 | 2190 | 2193 | 2298 | 27.41 |
+| `select.2_shared` | 712 | 712 | 845 | 5.93 | 538 | 538 | 645 | 6.72 |
 
 ### Locks with a waiting task
 
@@ -302,12 +305,12 @@ Cycles (120 MHz / 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `contention.lock_substitute` | 188 | 188 | 337 | 1.57 | 178 | 178 | 183 | 2.23 |
-| `contention.lock_handoff` | 210 | 210 | 356 | 1.75 | 193 | 193 | 315 | 2.41 |
-| `contention.lock_inversion` | 1054 | 1054 | 1148 | 8.78 | 1022 | 1023 | 1187 | 12.79 |
-| `contention.mutexslim_block` | 457 | 457 | 667 | 3.81 | 371 | 371 | 490 | 4.64 |
-| `contention.mutexslim_handoff` | 411 | 411 | 573 | 3.42 | 334 | 334 | 448 | 4.17 |
-| `contention.mutexslim_inversion` | 5200 | 5203 | 5800 | 43.36 | 4896 | 4902 | 5321 | 61.27 |
+| `contention.lock_substitute` | 190 | 190 | 313 | 1.58 | 174 | 178 | 272 | 2.23 |
+| `contention.lock_handoff` | 210 | 210 | 325 | 1.75 | 193 | 193 | 287 | 2.41 |
+| `contention.lock_inversion` | 1053 | 1054 | 1295 | 8.78 | 1019 | 1023 | 1159 | 12.79 |
+| `contention.mutexslim_block` | 469 | 471 | 610 | 3.92 | 380 | 380 | 477 | 4.75 |
+| `contention.mutexslim_handoff` | 413 | 413 | 525 | 3.44 | 335 | 335 | 340 | 4.19 |
+| `contention.mutexslim_inversion` | 5209 | 5212 | 5598 | 43.43 | 4899 | 4902 | 5159 | 61.27 |
 
 ### The heap: new and delete
 
@@ -315,15 +318,14 @@ Cycles (120 MHz / 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `heap.new_delete` | 220 | 220 | 371 | 1.83 | 220 | 220 | 332 | 2.75 |
-| `heap.new_16` | 82 | 82 | 299 | 0.68 | 82 | 82 | 210 | 1.02 |
-| `heap.delete_16` | 45 | 45 | 74 | 0.38 | 45 | 45 | 55 | 0.56 |
-| `heap.new_128` | 82 | 82 | 148 | 0.68 | 82 | 82 | 211 | 1.02 |
-| `heap.delete_128` | 45 | 45 | 200 | 0.38 | 45 | 45 | 55 | 0.56 |
-| `heap.new_1024` | 82 | 82 | 148 | 0.68 | 82 | 82 | 199 | 1.02 |
-| `heap.delete_1024` | 45 | 45 | 199 | 0.38 | 45 | 45 | 165 | 0.56 |
-| `heap.delete_full` | 153 | 153 | 296 | 1.27 | 153 | 153 | 265 | 1.91 |
-| `heap.new_holes` | 343 | 343 | 507 | 2.86 | 343 | 343 | 455 | 4.29 |
+| `heap.new_delete` | 128 | 128 | 269 | 1.07 | 128 | 128 | 229 | 1.60 |
+| `heap.new_16` | 106 | 106 | 109 | 0.88 | 106 | 106 | 211 | 1.32 |
+| `heap.delete_16` | 49 | 49 | 49 | 0.41 | 49 | 49 | 152 | 0.61 |
+| `heap.new_128` | 106 | 106 | 109 | 0.88 | 106 | 106 | 212 | 1.32 |
+| `heap.delete_128` | 49 | 49 | 49 | 0.41 | 49 | 49 | 151 | 0.61 |
+| `heap.new_1024` | 106 | 106 | 241 | 0.88 | 106 | 106 | 211 | 1.32 |
+| `heap.delete_1024` | 49 | 49 | 49 | 0.41 | 49 | 49 | 49 | 0.61 |
+| `heap.new_holes` | 367 | 367 | 568 | 3.06 | 367 | 367 | 492 | 4.59 |
 
 ### Primitives and data transfer, without contention
 
@@ -331,26 +333,26 @@ Cycles (120 MHz / 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `semaphore.release_wait` | 117 | 117 | 291 | 0.97 | 117 | 117 | 247 | 1.46 |
-| `lock.lock_unlock` | 62 | 62 | 114 | 0.52 | 62 | 62 | 78 | 0.78 |
-| `mutex.retain_release` | 62 | 62 | 111 | 0.52 | 62 | 62 | 151 | 0.78 |
-| `mutexslim.retain_release` | 68 | 68 | 155 | 0.57 | 68 | 68 | 155 | 0.85 |
-| `rdwrlock.reader` | 82 | 82 | 169 | 0.68 | 82 | 82 | 169 | 1.02 |
-| `rdwrlock.writer` | 129 | 129 | 239 | 1.07 | 129 | 129 | 216 | 1.61 |
-| `flags.set_wait_reset` | 128 | 128 | 248 | 1.07 | 128 | 128 | 218 | 1.60 |
-| `event.set_wait` | 85 | 85 | 187 | 0.71 | 85 | 85 | 212 | 1.06 |
-| `integral.increment` | 93 | 93 | 259 | 0.78 | 93 | 93 | 180 | 1.16 |
-| `countdown.decrement` | 58 | 58 | 100 | 0.48 | 58 | 58 | 145 | 0.72 |
-| `signal.self_await` | 61 | 61 | 124 | 0.51 | 61 | 61 | 149 | 0.76 |
-| `notify.self_clear` | 45 | 45 | 211 | 0.38 | 45 | 45 | 58 | 0.56 |
-| `queue.u32_send_receive` | 189 | 189 | 376 | 1.57 | 189 | 189 | 319 | 2.36 |
-| `queue.64b_send_receive` | 266 | 266 | 432 | 2.22 | 266 | 266 | 392 | 3.33 |
-| `queue.string_move` | 402 | 403 | 667 | 3.36 | 403 | 404 | 572 | 5.05 |
-| `mailbox.send_receive` | 112 | 112 | 278 | 0.93 | 112 | 112 | 239 | 1.40 |
-| `stack.push_pop` | 123 | 123 | 289 | 1.02 | 123 | 123 | 249 | 1.54 |
-| `dynqueue.send_receive` | 197 | 231 | 682 | 1.93 | 197 | 219 | 539 | 2.74 |
-| `list.add_remove` | 151 | 151 | 264 | 1.26 | 151 | 151 | 281 | 1.89 |
-| `mempool.malloc_free` | 194 | 194 | 360 | 1.62 | 194 | 194 | 320 | 2.42 |
+| `semaphore.release_wait` | 117 | 117 | 252 | 0.97 | 117 | 117 | 219 | 1.46 |
+| `lock.lock_unlock` | 62 | 62 | 134 | 0.52 | 62 | 62 | 133 | 0.78 |
+| `mutex.retain_release` | 62 | 62 | 133 | 0.52 | 62 | 62 | 135 | 0.78 |
+| `mutexslim.retain_release` | 68 | 68 | 140 | 0.57 | 68 | 68 | 141 | 0.85 |
+| `rdwrlock.reader` | 82 | 82 | 150 | 0.68 | 82 | 82 | 154 | 1.02 |
+| `rdwrlock.writer` | 129 | 129 | 235 | 1.07 | 129 | 129 | 203 | 1.61 |
+| `flags.set_wait_reset` | 128 | 128 | 248 | 1.07 | 128 | 128 | 200 | 1.60 |
+| `event.set_wait` | 85 | 85 | 209 | 0.71 | 85 | 85 | 132 | 1.06 |
+| `integral.increment` | 93 | 93 | 165 | 0.78 | 93 | 93 | 165 | 1.16 |
+| `countdown.decrement` | 58 | 58 | 100 | 0.48 | 58 | 58 | 130 | 0.72 |
+| `signal.self_await` | 61 | 61 | 124 | 0.51 | 61 | 61 | 133 | 0.76 |
+| `notify.self_clear` | 45 | 45 | 85 | 0.38 | 45 | 45 | 118 | 0.56 |
+| `queue.u32_send_receive` | 189 | 189 | 400 | 1.57 | 189 | 189 | 291 | 2.36 |
+| `queue.64b_send_receive` | 266 | 266 | 390 | 2.22 | 266 | 266 | 364 | 3.33 |
+| `queue.string_move` | 402 | 403 | 643 | 3.36 | 402 | 403 | 591 | 5.04 |
+| `mailbox.send_receive` | 112 | 112 | 237 | 0.93 | 112 | 112 | 211 | 1.40 |
+| `stack.push_pop` | 123 | 123 | 231 | 1.02 | 123 | 123 | 195 | 1.54 |
+| `dynqueue.send_receive` | 197 | 216 | 626 | 1.80 | 197 | 210 | 482 | 2.62 |
+| `list.add_remove` | 151 | 151 | 245 | 1.26 | 151 | 151 | 249 | 1.89 |
+| `mempool.malloc_free` | 194 | 194 | 334 | 1.62 | 194 | 194 | 292 | 2.42 |
 
 ### Sizes (configuration base)
 
@@ -390,56 +392,10 @@ template configuration, no `printf()`.
 
 | | bytes |
 |---|---:|
-| code, start-up of the C library included | 8026 |
-| constant data, the vector table (444) included | 802 |
-| static data of the kernel and the program, besides the heap | 180 |
+| code, start-up of the C library included | 8356 |
+| constant data, the vector table (444) included | 804 |
+| static data of the kernel and the program, besides the heap | 236 |
 | the heap of the kernel, `mP_HEAP_SIZE` of the template: control blocks and stacks come from it | 81920 |
-
-### The kernel from SRAM2
-
-At 120 MHz a task switch through a primitive waits for the flash a good part
-of its time: the cache of the accelerator holds 1 KB, and between two switches
-an application usually runs more code than that. SRAM2 at `0x1000 0000` runs
-through the ICode bus of the core without wait states. A trial build put the
-context switch there - `PendSV_Handler`, `SVC_Handler`, `Scheduler()` - and
-the functions of the core that are not inlined: `executeTick()`,
-`suspendTask()`, `resumeTask()`, `resumeTasklist()`, `delayTask()`,
-`delayTaskUntil()`, `delayObject()`, `insertByPriority()`,
-`suspendresumeTask()`. Nothing else changed:
-
-| difference in mean cycles | 120 MHz | 80 MHz |
-|---|---:|---:|
-| a semaphore waking a more urgent task | -117 | -45 |
-| the same, both tasks using the FPU | -163 | -76 |
-| from the interrupt to the task its handler wakes | -150 | -43 |
-| a `uint32_t` through a queue, nobody waiting | +20 | +20 |
-| a `mutexslim` taken and given, nobody waiting | +7 | +7 |
-| `new` / `delete` | +35 | +35 |
-
-The switches then cost the same at both clocks: no wait state is left in
-them. Every call from the code of the application, which stays in flash, into
-the functions in SRAM2 goes through a veneer of the linker, so each operation
-without a switch costs a few cycles more; `operator new` and `delete` share a
-section with `Scheduler()` and come along. Whether that pays depends on the
-application, so the kernel does not do it by itself.
-
-With IAR two things matter. The linker never copies what the start-up code
-reaches through the vector table - it counts as needed for initialization -
-so the handlers of the kernel must be entered in a vector table in RAM that
-`VTOR` points to before `kernel::Run()`. The table in flash may hold a fault
-handler in their place: none of them can happen earlier. And the functions
-are chosen by their full names; a wildcard matches data as well and collides
-with `readwrite`:
-
-```
-define region SRAM2 = mem:[from 0x10000000 to 0x1000FFFF];
-initialize by copy { readwrite, symbol PendSV_Handler, symbol Scheduler,
-                     symbol _ZN11microPlasma2mC9microCore11executeTickEv, ... };
-place in SRAM2     { symbol PendSV_Handler, symbol Scheduler,
-                     symbol _ZN11microPlasma2mC9microCore11executeTickEv, ... };
-```
-
-SRAM2 is mapped at `0x2003 0000` as well: the RAM region must leave that out.
 
 ## microPlasma and FreeRTOS
 
@@ -448,7 +404,7 @@ the same compiler and switches, the same board file, counter and output
 ([`freertos/`](freertos/)). FreeRTOS is set for speed in
 [`freertos/FreeRTOSConfig.h`](freertos/FreeRTOSConfig.h): no `configASSERT`,
 no stack check, no trace, no hooks; the next task found with `CLZ`, 32
-priorities, time slicing, a tick of 1 ms, the barrier at priority 8, heap_4
+priorities, no time slicing, a tick of 1 ms, the barrier at priority 8, heap_4
 as large as the heap of microPlasma.
 
 Each measurement calls what FreeRTOS has for it, with the same priorities
@@ -498,72 +454,74 @@ Mean cycles:
 
 | | microPlasma | FreeRTOS |
 |---|---:|---:|
-| `Yield()` to a task of the same priority | 142 | 119 |
-| `Yield()` with no other task of the same priority ready | 29 | 117 |
-| a semaphore waking a more urgent task | 441 | 595 |
-| the same, both tasks using the FPU | 540 | 750 |
-| a notification waking a more urgent task | 369 | 493 |
-| a queue waking a more urgent task | 650 | 926 |
-| the same, the whole round until it waits again | 1207 | 2166 |
-| a queue waking a less urgent task, no switch | 418 | 540 |
-| from the interrupt to the task its handler wakes | 517 | 531 |
-| latency of an interrupt above the barrier, at most | 56 | 43 |
-| latency of an interrupt below the barrier, mean | 58 | 83 |
-| the same, at most | 370 | 409 |
-| a lock handed back to a more urgent task waiting for it | 210 | 819 |
-| its whole wait, a task between them computing | 1054 | 2920 |
+| `Yield()` to a task of the same priority | 141 | 118 |
+| `Yield()` with no other task of the same priority ready | 29 | 116 |
+| a semaphore waking a more urgent task | 434 | 590 |
+| the same, both tasks using the FPU | 544 | 747 |
+| a notification waking a more urgent task | 368 | 493 |
+| a queue waking a more urgent task | 710 | 922 |
+| the same, the whole round until it waits again | 1258 | 2152 |
+| a queue waking a less urgent task, no switch | 424 | 536 |
+| from the interrupt to the task its handler wakes | 522 | 526 |
+| latency of an interrupt above the barrier, at most | 55 | 44 |
+| latency of an interrupt below the barrier, mean | 53 | 81 |
+| the same, at most | 298 | 407 |
+| a lock handed back to a more urgent task waiting for it | 210 | 826 |
+| its whole wait, a task between them computing | 1054 | 2905 |
 | a semaphore released and taken, nobody waiting | 117 | 208 |
 | a mutex taken and given, nobody waiting | 62 | 251 |
 | a `uint32_t` through a queue, nobody waiting | 189 | 296 |
-| `new` / `pvPortMalloc()`, 16 bytes | 82 | 189 |
-| `delete` / `vPortFree()` | 45 | 164 |
-| a tick | 79 | 76 |
-| an item sent into a watched queue | 451 | 344 |
+| `new` / `pvPortMalloc()`, 16 bytes | 106 | 189 |
+| `delete` / `vPortFree()` | 49 | 164 |
+| the two in turn, 32 bytes | 128 | 346 |
+| a tick | 43 | 64 |
+| an item sent into a watched queue | 449 | 344 |
 | taking it with `select()` / the queue set, 2 queues | 907 | 379 |
-| the same, 8 queues, the item in the last | 1292 | 443 |
-| a task waiting in `select()` / on the queue set woken, 2 queues | 1560 | 1220 |
-| the same, 8 queues | 1642 | 1271 |
-| the smallest program, code in bytes | 8026 | 7210 |
+| the same, 8 queues, the item in the last | 1293 | 442 |
+| a task waiting in `select()` / on the queue set woken, 2 queues | 1537 | 1221 |
+| the same, 8 queues | 1627 | 1272 |
+| the smallest program, code in bytes | 8356 | 7178 |
 | the control block of a task, bytes | 168 | 76 |
 
 ### Reading the comparison
 
-- **Waking a more urgent task** takes microPlasma 24 to 356 cycles less: 154
-  through a semaphore, 276 through a queue, 356 through a mailbox. The whole
-  round - the woken task takes the item and waits again - costs 942 cycles
-  against 1787 through a semaphore, 1207 against 2166 through a queue, 1143
-  against 1574 through flags and an event group. Waking a less urgent task,
-  which switches nothing: 300 against 410 for a semaphore, 418 against 540
+- **Waking a more urgent task** takes microPlasma 15 to 372 cycles less: 156
+  through a semaphore, 212 through a queue, 372 through a mailbox. The whole
+  round - the woken task takes the item and waits again - costs 908 cycles
+  against 1760 through a semaphore, 1258 against 2152 through a queue, 1149
+  against 1581 through flags and an event group. Waking a less urgent task,
+  which switches nothing: 306 against 406 for a semaphore, 424 against 536
   for a queue.
-- **`Yield()`** costs 142 cycles against 119 when it switches. The switch
-  alone, marked as pending the way every primitive does it, takes 120
-  cycles against 119, with 1 as with 28 priorities holding ready tasks
+- **`Yield()`** costs 141 cycles against 118 when it switches. The switch
+  alone, marked as pending the way every primitive does it, takes 119
+  cycles against 118, with 1 as with 28 priorities holding ready tasks
   (`scaling.*`); the rest is the work of `Yield()`: the call and the search
   for the successor. With no other task of its priority ready, microPlasma
-  returns after 29 cycles; FreeRTOS goes through its whole switch, 117.
+  returns after 29 cycles; FreeRTOS goes through its whole switch, 116.
 - **Without contention** microPlasma takes 1.5 to 4.7 times fewer cycles: a
   recursive mutex 68 against 322, a mutex 62 against 251, a notification to
   the own task 45 against 195, a queue 189 against 296.
 - **A lock with a waiting task.** FreeRTOS lifts the holder of a mutex to the
-  priority of the waiting task and lowers it again on giving: 1340 cycles
-  until the holder runs, 819 back. microPlasma changes no priority, the
-  holder runs in the place of the waiting task: 188 and 210. Both keep a task
-  between them out, so the whole wait is 1054 cycles against 2920. Without
+  priority of the waiting task and lowers it again on giving: 1320 cycles
+  until the holder runs, 826 back. microPlasma changes no priority, the
+  holder runs in the place of the waiting task: 190 and 210. Both keep a task
+  between them out, so the whole wait is 1054 cycles against 2905. Without
   inheritance - `mutexslim`, a binary semaphore in FreeRTOS - the task between
-  them gets in first in both: 5203 against 6785.
-- **The heap.** `new` takes 82 cycles against 189 for `pvPortMalloc()`, for
-  each of the three sizes. `delete` takes 45 against 164 for `vPortFree()`,
-  but it only puts the block into the garbage list; the idle task gives it
-  back. While that list is full, `delete` gives a block back itself: 153
-  cycles, still less than `vPortFree()`. With 32 holes in front of the free
-  block: 343 against 523.
-- **The same in both:** from the interrupt to its task (517 against 531 at
-  120 MHz; at 80 MHz FreeRTOS is faster, 413 against 438), the latency above
+  them gets in first in both: 5212 against 6736.
+- **The heap.** `new` takes 106 cycles against 189 for `pvPortMalloc()`, for
+  each of the three sizes, while its garbage list is empty. `delete` takes 49
+  against 164 for `vPortFree()`: it puts the block into the list of its size,
+  and the next `new` of that size takes it from there - the two in turn cost
+  128 cycles against 346. With 32 holes in front of the free block: 367
+  against 524.
+- **A tick** costs 43 cycles against 64, in both however many tasks wait.
+- **The same in both:** from the interrupt to its task (522 against 526 at
+  120 MHz; at 80 MHz FreeRTOS is faster, 411 against 445), the latency above
   the barrier (both mask with `BASEPRI`, nothing above it is held back), the
-  tick (independent of the waiting tasks in both), the switch with more ready
-  priorities (both find the most urgent with `CLZ`), the periodic wake-ups.
-- **Below the barrier** an interrupt waits in microPlasma 58 cycles on
-  average and 370 at most, in FreeRTOS 83 and 409, at 120 MHz: microPlasma
+  switch with more ready priorities (both find the most urgent with `CLZ`),
+  the periodic wake-ups.
+- **Below the barrier** an interrupt waits in microPlasma 53 cycles on
+  average and 298 at most, in FreeRTOS 81 and 407, at 120 MHz: microPlasma
   holds it back with its core lock only, FreeRTOS with every critical section.
   The maximum is the longest lock met during the run, not a bound.
 - **`select()` and queue sets.** FreeRTOS is faster on both halves, and its
@@ -579,10 +537,10 @@ Mean cycles:
   clear these bits itself - and a set bit can be a false alarm that costs a
   look. The price grows with the sources: about 50 cycles for each, and 13
   more for each empty one before the one with the item. With a task waiting,
-  FreeRTOS is faster as well: the waiting task has the item after 1220
-  cycles against 1560 over 2 queues, after 1271 against 1642 over 8; the
-  whole round until it waits again is 2385 against 2577 and 2436 against
-  3037.
+  FreeRTOS is faster as well: the waiting task has the item after 1221
+  cycles against 1537 over 2 queues, after 1272 against 1627 over 8; the
+  whole round until it waits again is 2408 against 2553 and 2459 against
+  3028.
 - **Memory.** Some control blocks of FreeRTOS are smaller: a task 76 bytes
   against 168, an event group 24 against 56 for `flags`, a queue 72 against
   88; a handle is one pointer, in microPlasma two words. Every control block
@@ -598,8 +556,8 @@ Mean cycles:
   semaphores and mutexes of FreeRTOS are queues with two such lists. A timer
   of microPlasma is a task with a stack of its own; a timer of FreeRTOS is 40
   bytes, and all of them run in one timer task. The smallest program with
-  FreeRTOS has less code, 7210 bytes against 8026, and more static data, 900
-  bytes against 180: FreeRTOS keeps a list of ready tasks for each of its 32
+  FreeRTOS has less code, 7178 bytes against 8356, and more static data, 900
+  bytes against 236: FreeRTOS keeps a list of ready tasks for each of its 32
   priorities.
 - **The cross-check** `irq.entry`, a bare handler without a kernel, should
   come out the same: 24 cycles against 27. Those 3 cycles are the margin of
@@ -615,17 +573,17 @@ Cycles (microPlasma 120 MHz / FreeRTOS 120 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `switch.yield` | 142 | 142 | 310 | 1.18 | 119 | 119 | 169 | 0.99 |
-| `switch.yield_alone` | 29 | 29 | 76 | 0.24 | 117 | 117 | 209 | 0.97 |
-| `switch.semaphore` | 441 | 441 | 620 | 3.67 | 595 | 595 | 597 | 4.96 |
-| `switch.semaphore_fpu` | 523 | 540 | 772 | 4.50 | 741 | 750 | 889 | 6.25 |
-| `switch.signal` | 493 | 493 | 690 | 4.11 | 516 | 517 | 654 | 4.31 |
-| `switch.notify` | 365 | 369 | 560 | 3.08 | 493 | 493 | 633 | 4.11 |
-| `switch.queue` | 633 | 650 | 846 | 5.42 | 919 | 926 | 1068 | 7.72 |
-| `switch.mailbox` | 558 | 559 | 780 | 4.66 | 914 | 915 | 1057 | 7.62 |
-| `switch.stack` | 540 | 541 | 757 | 4.51 | — | — | — | — |
-| `switch.dynqueue` | 602 | 627 | 1298 | 5.22 | — | — | — | — |
-| `switch.flags` | 512 | 513 | 689 | 4.28 | 673 | 673 | 848 | 5.61 |
+| `switch.yield` | 141 | 141 | 198 | 1.18 | 118 | 118 | 168 | 0.98 |
+| `switch.yield_alone` | 29 | 29 | 70 | 0.24 | 116 | 116 | 232 | 0.97 |
+| `switch.semaphore` | 430 | 434 | 557 | 3.62 | 590 | 590 | 665 | 4.92 |
+| `switch.semaphore_fpu` | 524 | 544 | 700 | 4.53 | 737 | 747 | 879 | 6.22 |
+| `switch.signal` | 496 | 496 | 626 | 4.13 | 511 | 511 | 631 | 4.26 |
+| `switch.notify` | 368 | 368 | 489 | 3.07 | 493 | 493 | 684 | 4.11 |
+| `switch.queue` | 706 | 710 | 833 | 5.92 | 920 | 922 | 1054 | 7.68 |
+| `switch.mailbox` | 551 | 551 | 688 | 4.59 | 923 | 923 | 1048 | 7.69 |
+| `switch.stack` | 576 | 580 | 712 | 4.83 | — | — | — | — |
+| `switch.dynqueue` | 587 | 610 | 1057 | 5.08 | — | — | — | — |
+| `switch.flags` | 531 | 535 | 676 | 4.46 | 674 | 674 | 838 | 5.62 |
 
 #### The whole round: a waiting task woken, the item taken, waiting again
 
@@ -633,15 +591,15 @@ Cycles (microPlasma 120 MHz / FreeRTOS 120 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `cycle.semaphore` | 941 | 942 | 1169 | 7.85 | 1401 | 1787 | 1986 | 14.89 |
-| `cycle.semaphore_fpu` | 1160 | 1174 | 1668 | 9.78 | 1624 | 2011 | 2229 | 16.76 |
-| `cycle.signal` | 1064 | 1065 | 1267 | 8.88 | 1274 | 1275 | 1416 | 10.62 |
-| `cycle.notify` | 909 | 935 | 1131 | 7.79 | 1218 | 1219 | 1760 | 10.16 |
-| `cycle.queue` | 1193 | 1207 | 1403 | 10.06 | 2158 | 2166 | 2373 | 18.05 |
-| `cycle.mailbox` | 1182 | 1183 | 1404 | 9.86 | 1776 | 2143 | 2325 | 17.86 |
-| `cycle.stack` | 1105 | 1171 | 1391 | 9.76 | — | — | — | — |
-| `cycle.dynqueue` | 1115 | 1145 | 1868 | 9.54 | — | — | — | — |
-| `cycle.flags` | 1142 | 1143 | 1328 | 9.53 | 1572 | 1574 | 2000 | 13.12 |
+| `cycle.semaphore` | 903 | 908 | 1101 | 7.57 | 1382 | 1760 | 1951 | 14.67 |
+| `cycle.semaphore_fpu` | 1144 | 1161 | 1467 | 9.68 | 1620 | 1989 | 2121 | 16.57 |
+| `cycle.signal` | 1061 | 1062 | 1225 | 8.85 | 1262 | 1263 | 1395 | 10.53 |
+| `cycle.notify` | 897 | 927 | 1097 | 7.72 | 1221 | 1223 | 1749 | 10.19 |
+| `cycle.queue` | 1253 | 1258 | 1431 | 10.48 | 2148 | 2152 | 2340 | 17.93 |
+| `cycle.mailbox` | 1178 | 1179 | 1319 | 9.82 | 1795 | 2141 | 2317 | 17.84 |
+| `cycle.stack` | 1139 | 1190 | 1334 | 9.92 | — | — | — | — |
+| `cycle.dynqueue` | 1073 | 1099 | 1589 | 9.16 | — | — | — | — |
+| `cycle.flags` | 1148 | 1149 | 1301 | 9.57 | 1579 | 1581 | 1979 | 13.18 |
 
 #### Waking a less urgent task: no switch follows
 
@@ -649,14 +607,14 @@ Cycles (microPlasma 120 MHz / FreeRTOS 120 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `ready.semaphore` | 300 | 300 | 300 | 2.50 | 410 | 410 | 410 | 3.42 |
-| `ready.signal` | 272 | 272 | 272 | 2.27 | 336 | 336 | 336 | 2.80 |
-| `ready.notify` | 249 | 249 | 249 | 2.08 | 336 | 336 | 336 | 2.80 |
-| `ready.queue` | 418 | 418 | 418 | 3.48 | 533 | 540 | 541 | 4.50 |
-| `ready.mailbox` | 360 | 360 | 360 | 3.00 | 538 | 538 | 538 | 4.48 |
-| `ready.stack` | 352 | 352 | 352 | 2.93 | — | — | — | — |
-| `ready.dynqueue` | 358 | 368 | 524 | 3.07 | — | — | — | — |
-| `ready.flags` | 320 | 320 | 320 | 2.67 | 461 | 461 | 461 | 3.84 |
+| `ready.semaphore` | 306 | 306 | 306 | 2.55 | 406 | 406 | 406 | 3.38 |
+| `ready.signal` | 267 | 267 | 267 | 2.23 | 347 | 347 | 347 | 2.89 |
+| `ready.notify` | 254 | 254 | 254 | 2.12 | 335 | 335 | 335 | 2.79 |
+| `ready.queue` | 424 | 424 | 424 | 3.53 | 529 | 536 | 537 | 4.47 |
+| `ready.mailbox` | 361 | 361 | 361 | 3.01 | 534 | 534 | 534 | 4.45 |
+| `ready.stack` | 381 | 381 | 381 | 3.17 | — | — | — | — |
+| `ready.dynqueue` | 376 | 389 | 593 | 3.24 | — | — | — | — |
+| `ready.flags` | 343 | 343 | 343 | 2.86 | 472 | 472 | 472 | 3.93 |
 
 #### Interrupts
 
@@ -665,9 +623,9 @@ Cycles (microPlasma 120 MHz / FreeRTOS 120 MHz)
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `irq.entry` | 24 | 24 | 52 | 0.20 | 27 | 27 | 50 | 0.23 |
-| `irq.to_task` | 515 | 517 | 684 | 4.31 | 529 | 531 | 675 | 4.42 |
-| `irq.above_barrier` | 28 | 39 | 56 | 0.33 | 22 | 35 | 43 | 0.29 |
-| `irq.below_barrier` | 32 | 58 | 370 | 0.48 | 33 | 83 | 409 | 0.69 |
+| `irq.to_task` | 520 | 522 | 634 | 4.35 | 524 | 526 | 644 | 4.38 |
+| `irq.above_barrier` | 32 | 39 | 55 | 0.33 | 22 | 36 | 44 | 0.30 |
+| `irq.below_barrier` | 32 | 53 | 298 | 0.44 | 33 | 81 | 407 | 0.68 |
 
 #### Scheduling with more ready priorities
 
@@ -675,10 +633,10 @@ Cycles (microPlasma 120 MHz / FreeRTOS 120 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `scaling.1_priority` | 120 | 120 | 277 | 1.00 | 119 | 119 | 303 | 0.99 |
-| `scaling.2_priorities` | 120 | 120 | 277 | 1.00 | 119 | 119 | 271 | 0.99 |
-| `scaling.8_priorities` | 119 | 120 | 189 | 1.00 | 119 | 119 | 271 | 0.99 |
-| `scaling.28_priorities` | 120 | 120 | 189 | 1.00 | 119 | 119 | 271 | 0.99 |
+| `scaling.1_priority` | 119 | 119 | 176 | 0.99 | 118 | 118 | 175 | 0.98 |
+| `scaling.2_priorities` | 119 | 119 | 155 | 0.99 | 118 | 118 | 269 | 0.98 |
+| `scaling.8_priorities` | 119 | 119 | 176 | 0.99 | 118 | 118 | 269 | 0.98 |
+| `scaling.28_priorities` | 119 | 119 | 173 | 0.99 | 118 | 118 | 269 | 0.98 |
 
 #### Cost of a tick
 
@@ -686,10 +644,10 @@ Cycles (microPlasma 120 MHz / FreeRTOS 120 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `tick.0_waiting` | 75 | 75 | 163 | 0.62 | 76 | 76 | 153 | 0.63 |
-| `tick.1_waiting` | 79 | 79 | 159 | 0.66 | 76 | 76 | 129 | 0.63 |
-| `tick.8_waiting` | 79 | 79 | 159 | 0.66 | 76 | 76 | 129 | 0.63 |
-| `tick.32_waiting` | 79 | 79 | 159 | 0.66 | 76 | 76 | 129 | 0.63 |
+| `tick.0_waiting` | 39 | 39 | 88 | 0.33 | 64 | 64 | 125 | 0.53 |
+| `tick.1_waiting` | 43 | 43 | 94 | 0.36 | 64 | 64 | 105 | 0.53 |
+| `tick.8_waiting` | 43 | 43 | 94 | 0.36 | 64 | 64 | 105 | 0.53 |
+| `tick.32_waiting` | 43 | 43 | 94 | 0.36 | 64 | 64 | 105 | 0.53 |
 
 #### Periodic wake-ups: interval in cycles
 
@@ -697,8 +655,8 @@ Cycles (microPlasma 120 MHz / FreeRTOS 120 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `time.delayuntil` | 119945 | 119999 | 120035 | 999.99 | 119909 | 119999 | 120003 | 999.99 |
-| `time.timer` | 119908 | 119999 | 120063 | 999.99 | 119871 | 119999 | 120051 | 999.99 |
+| `time.delayuntil` | 119957 | 119999 | 120052 | 999.99 | 119867 | 119999 | 120000 | 999.99 |
+| `time.timer` | 119937 | 119999 | 120086 | 999.99 | 119880 | 119999 | 120059 | 999.99 |
 
 #### select()
 
@@ -706,19 +664,19 @@ Cycles (microPlasma 120 MHz / FreeRTOS 120 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `select.send` | 451 | 451 | 626 | 3.76 | 339 | 344 | 509 | 2.87 |
-| `select.2_first` | 906 | 907 | 1129 | 7.56 | 377 | 379 | 613 | 3.16 |
-| `select.2_last` | 898 | 899 | 1097 | 7.49 | 390 | 392 | 625 | 3.27 |
-| `select.4_first` | 988 | 989 | 1192 | 8.24 | 413 | 415 | 569 | 3.46 |
-| `select.4_last` | 1024 | 1025 | 1237 | 8.54 | 419 | 421 | 575 | 3.51 |
-| `select.8_first` | 1197 | 1200 | 1442 | 10.00 | 413 | 415 | 565 | 3.46 |
-| `select.8_last` | 1289 | 1292 | 1779 | 10.77 | 440 | 443 | 682 | 3.69 |
-| `select.wake_2` | 1549 | 1560 | 1724 | 13.00 | 1215 | 1220 | 1370 | 10.17 |
-| `select.wake_8` | 1632 | 1642 | 1807 | 13.68 | 1266 | 1271 | 1428 | 10.59 |
-| `select.cycle_2` | 2565 | 2577 | 2800 | 21.48 | 2379 | 2385 | 2538 | 19.88 |
-| `select.cycle_8` | 3024 | 3037 | 3246 | 25.31 | 2430 | 2436 | 2638 | 20.30 |
-| `select.8_stale` | 2479 | 2483 | 2778 | 20.69 | — | — | — | — |
-| `select.2_shared` | 704 | 705 | 923 | 5.88 | — | — | — | — |
+| `select.send` | 449 | 449 | 580 | 3.74 | 339 | 344 | 498 | 2.87 |
+| `select.2_first` | 906 | 907 | 1059 | 7.56 | 377 | 379 | 582 | 3.16 |
+| `select.2_last` | 896 | 897 | 1035 | 7.47 | 390 | 392 | 588 | 3.27 |
+| `select.4_first` | 990 | 991 | 1131 | 8.26 | 413 | 415 | 563 | 3.46 |
+| `select.4_last` | 1026 | 1027 | 1180 | 8.56 | 419 | 421 | 617 | 3.51 |
+| `select.8_first` | 1199 | 1201 | 1380 | 10.01 | 413 | 415 | 563 | 3.46 |
+| `select.8_last` | 1291 | 1293 | 1774 | 10.78 | 440 | 442 | 650 | 3.68 |
+| `select.wake_2` | 1536 | 1537 | 1668 | 12.81 | 1216 | 1221 | 1383 | 10.18 |
+| `select.wake_8` | 1626 | 1627 | 1750 | 13.56 | 1267 | 1272 | 1415 | 10.60 |
+| `select.cycle_2` | 2551 | 2553 | 2722 | 21.27 | 2402 | 2408 | 2602 | 20.07 |
+| `select.cycle_8` | 3025 | 3028 | 3173 | 25.23 | 2453 | 2459 | 2626 | 20.49 |
+| `select.8_stale` | 2480 | 2483 | 2636 | 20.69 | — | — | — | — |
+| `select.2_shared` | 712 | 712 | 845 | 5.93 | — | — | — | — |
 
 #### Locks with a waiting task
 
@@ -726,12 +684,12 @@ Cycles (microPlasma 120 MHz / FreeRTOS 120 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `contention.lock_substitute` | 188 | 188 | 337 | 1.57 | 1336 | 1340 | 1525 | 11.17 |
-| `contention.lock_handoff` | 210 | 210 | 356 | 1.75 | 818 | 819 | 963 | 6.83 |
-| `contention.lock_inversion` | 1054 | 1054 | 1148 | 8.78 | 2917 | 2920 | 3109 | 24.33 |
-| `contention.mutexslim_block` | 457 | 457 | 667 | 3.81 | 1088 | 1089 | 1302 | 9.07 |
-| `contention.mutexslim_handoff` | 411 | 411 | 573 | 3.42 | 551 | 552 | 741 | 4.60 |
-| `contention.mutexslim_inversion` | 5200 | 5203 | 5800 | 43.36 | 6358 | 6785 | 7014 | 56.54 |
+| `contention.lock_substitute` | 190 | 190 | 313 | 1.58 | 1316 | 1320 | 1503 | 11.00 |
+| `contention.lock_handoff` | 210 | 210 | 325 | 1.75 | 825 | 826 | 932 | 6.88 |
+| `contention.lock_inversion` | 1053 | 1054 | 1295 | 8.78 | 2905 | 2905 | 3016 | 24.21 |
+| `contention.mutexslim_block` | 469 | 471 | 610 | 3.92 | 1071 | 1072 | 1267 | 8.93 |
+| `contention.mutexslim_handoff` | 413 | 413 | 525 | 3.44 | 546 | 546 | 729 | 4.55 |
+| `contention.mutexslim_inversion` | 5209 | 5212 | 5598 | 43.43 | 6374 | 6736 | 6942 | 56.13 |
 
 #### The heap: new and delete
 
@@ -739,15 +697,14 @@ Cycles (microPlasma 120 MHz / FreeRTOS 120 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `heap.new_delete` | 220 | 220 | 371 | 1.83 | 346 | 346 | 528 | 2.88 |
-| `heap.new_16` | 82 | 82 | 299 | 0.68 | 189 | 189 | 399 | 1.57 |
-| `heap.delete_16` | 45 | 45 | 74 | 0.38 | 164 | 164 | 346 | 1.37 |
-| `heap.new_128` | 82 | 82 | 148 | 0.68 | 189 | 189 | 420 | 1.57 |
-| `heap.delete_128` | 45 | 45 | 200 | 0.38 | 164 | 164 | 303 | 1.37 |
-| `heap.new_1024` | 82 | 82 | 148 | 0.68 | 189 | 189 | 366 | 1.57 |
-| `heap.delete_1024` | 45 | 45 | 199 | 0.38 | 164 | 164 | 325 | 1.37 |
-| `heap.delete_full` | 153 | 153 | 296 | 1.27 | — | — | — | — |
-| `heap.new_holes` | 343 | 343 | 507 | 2.86 | 523 | 523 | 694 | 4.36 |
+| `heap.new_delete` | 128 | 128 | 269 | 1.07 | 346 | 346 | 525 | 2.88 |
+| `heap.new_16` | 106 | 106 | 109 | 0.88 | 189 | 189 | 405 | 1.57 |
+| `heap.delete_16` | 49 | 49 | 49 | 0.41 | 164 | 164 | 348 | 1.37 |
+| `heap.new_128` | 106 | 106 | 109 | 0.88 | 189 | 189 | 305 | 1.57 |
+| `heap.delete_128` | 49 | 49 | 49 | 0.41 | 164 | 164 | 280 | 1.37 |
+| `heap.new_1024` | 106 | 106 | 241 | 0.88 | 189 | 189 | 411 | 1.57 |
+| `heap.delete_1024` | 49 | 49 | 49 | 0.41 | 164 | 164 | 280 | 1.37 |
+| `heap.new_holes` | 367 | 367 | 568 | 3.06 | 523 | 524 | 668 | 4.37 |
 
 #### Primitives and data transfer, without contention
 
@@ -755,26 +712,26 @@ Cycles (microPlasma 120 MHz / FreeRTOS 120 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `semaphore.release_wait` | 117 | 117 | 291 | 0.97 | 208 | 208 | 370 | 1.73 |
-| `lock.lock_unlock` | 62 | 62 | 114 | 0.52 | — | — | — | — |
-| `mutex.retain_release` | 62 | 62 | 111 | 0.52 | 251 | 251 | 396 | 2.09 |
-| `mutexslim.retain_release` | 68 | 68 | 155 | 0.57 | 322 | 322 | 586 | 2.68 |
-| `rdwrlock.reader` | 82 | 82 | 169 | 0.68 | — | — | — | — |
-| `rdwrlock.writer` | 129 | 129 | 239 | 1.07 | — | — | — | — |
-| `flags.set_wait_reset` | 128 | 128 | 248 | 1.07 | 342 | 342 | 506 | 2.85 |
-| `event.set_wait` | 85 | 85 | 187 | 0.71 | — | — | — | — |
-| `integral.increment` | 93 | 93 | 259 | 0.78 | — | — | — | — |
+| `semaphore.release_wait` | 117 | 117 | 252 | 0.97 | 208 | 208 | 368 | 1.73 |
+| `lock.lock_unlock` | 62 | 62 | 134 | 0.52 | — | — | — | — |
+| `mutex.retain_release` | 62 | 62 | 133 | 0.52 | 251 | 251 | 428 | 2.09 |
+| `mutexslim.retain_release` | 68 | 68 | 140 | 0.57 | 322 | 322 | 574 | 2.68 |
+| `rdwrlock.reader` | 82 | 82 | 150 | 0.68 | — | — | — | — |
+| `rdwrlock.writer` | 129 | 129 | 235 | 1.07 | — | — | — | — |
+| `flags.set_wait_reset` | 128 | 128 | 248 | 1.07 | 342 | 342 | 503 | 2.85 |
+| `event.set_wait` | 85 | 85 | 209 | 0.71 | — | — | — | — |
+| `integral.increment` | 93 | 93 | 165 | 0.78 | — | — | — | — |
 | `countdown.decrement` | 58 | 58 | 100 | 0.48 | — | — | — | — |
-| `signal.self_await` | 61 | 61 | 124 | 0.51 | 207 | 207 | 349 | 1.73 |
-| `notify.self_clear` | 45 | 45 | 211 | 0.38 | 195 | 195 | 284 | 1.62 |
-| `queue.u32_send_receive` | 189 | 189 | 376 | 1.57 | 295 | 296 | 572 | 2.47 |
-| `queue.64b_send_receive` | 266 | 266 | 432 | 2.22 | 404 | 404 | 538 | 3.37 |
-| `queue.string_move` | 402 | 403 | 667 | 3.36 | — | — | — | — |
-| `mailbox.send_receive` | 112 | 112 | 278 | 0.93 | 308 | 308 | 438 | 2.57 |
-| `stack.push_pop` | 123 | 123 | 289 | 1.02 | — | — | — | — |
-| `dynqueue.send_receive` | 197 | 231 | 682 | 1.93 | — | — | — | — |
-| `list.add_remove` | 151 | 151 | 264 | 1.26 | — | — | — | — |
-| `mempool.malloc_free` | 194 | 194 | 360 | 1.62 | — | — | — | — |
+| `signal.self_await` | 61 | 61 | 124 | 0.51 | 207 | 207 | 345 | 1.73 |
+| `notify.self_clear` | 45 | 45 | 85 | 0.38 | 195 | 195 | 314 | 1.62 |
+| `queue.u32_send_receive` | 189 | 189 | 400 | 1.57 | 295 | 296 | 519 | 2.47 |
+| `queue.64b_send_receive` | 266 | 266 | 390 | 2.22 | 404 | 405 | 563 | 3.38 |
+| `queue.string_move` | 402 | 403 | 643 | 3.36 | — | — | — | — |
+| `mailbox.send_receive` | 112 | 112 | 237 | 0.93 | 308 | 308 | 467 | 2.57 |
+| `stack.push_pop` | 123 | 123 | 231 | 1.02 | — | — | — | — |
+| `dynqueue.send_receive` | 197 | 216 | 626 | 1.80 | — | — | — | — |
+| `list.add_remove` | 151 | 151 | 245 | 1.26 | — | — | — | — |
+| `mempool.malloc_free` | 194 | 194 | 334 | 1.62 | — | — | — | — |
 
 #### Sizes (configuration base)
 
@@ -809,9 +766,9 @@ task along, as its software timers are switched on.
 
 | bytes | microPlasma | FreeRTOS |
 |---|---:|---:|
-| code, start-up of the C library included | 8026 | 7210 |
-| constant data, the vector table (444) included | 802 | 494 |
-| static data of the kernel and the program, besides the heap | 180 | 900 |
+| code, start-up of the C library included | 8356 | 7178 |
+| constant data, the vector table (444) included | 804 | 494 |
+| static data of the kernel and the program, besides the heap | 236 | 900 |
 | the heap of the kernel | 81920 | 81920 |
 
 <details>
@@ -823,17 +780,17 @@ Cycles (microPlasma 80 MHz / FreeRTOS 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `switch.yield` | 142 | 142 | 311 | 1.77 | 119 | 119 | 270 | 1.49 |
-| `switch.yield_alone` | 30 | 30 | 54 | 0.38 | 117 | 117 | 226 | 1.46 |
-| `switch.semaphore` | 373 | 373 | 503 | 4.66 | 468 | 468 | 603 | 5.85 |
-| `switch.semaphore_fpu` | 441 | 466 | 630 | 5.83 | 565 | 584 | 689 | 7.30 |
-| `switch.signal` | 394 | 394 | 524 | 4.92 | 420 | 424 | 535 | 5.30 |
-| `switch.notify` | 310 | 310 | 431 | 3.88 | 402 | 407 | 531 | 5.09 |
-| `switch.queue` | 506 | 511 | 641 | 6.39 | 670 | 675 | 789 | 8.44 |
-| `switch.mailbox` | 440 | 442 | 573 | 5.53 | 678 | 678 | 791 | 8.47 |
-| `switch.stack` | 432 | 435 | 587 | 5.44 | — | — | — | — |
-| `switch.dynqueue` | 489 | 506 | 869 | 6.33 | — | — | — | — |
-| `switch.flags` | 415 | 416 | 542 | 5.20 | 494 | 500 | 641 | 6.25 |
+| `switch.yield` | 141 | 141 | 182 | 1.76 | 118 | 118 | 161 | 1.48 |
+| `switch.yield_alone` | 29 | 29 | 48 | 0.36 | 116 | 116 | 213 | 1.45 |
+| `switch.semaphore` | 359 | 359 | 461 | 4.49 | 466 | 466 | 595 | 5.83 |
+| `switch.semaphore_fpu` | 449 | 473 | 581 | 5.91 | 564 | 583 | 698 | 7.29 |
+| `switch.signal` | 399 | 401 | 507 | 5.01 | 420 | 420 | 549 | 5.25 |
+| `switch.notify` | 297 | 297 | 391 | 3.71 | 407 | 407 | 534 | 5.09 |
+| `switch.queue` | 540 | 540 | 634 | 6.75 | 672 | 674 | 775 | 8.43 |
+| `switch.mailbox` | 427 | 427 | 524 | 5.34 | 682 | 682 | 783 | 8.53 |
+| `switch.stack` | 447 | 451 | 545 | 5.64 | — | — | — | — |
+| `switch.dynqueue` | 485 | 499 | 754 | 6.24 | — | — | — | — |
+| `switch.flags` | 426 | 426 | 522 | 5.33 | 495 | 495 | 627 | 6.19 |
 
 #### The whole round: a waiting task woken, the item taken, waiting again
 
@@ -841,15 +798,15 @@ Cycles (microPlasma 80 MHz / FreeRTOS 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `cycle.semaphore` | 788 | 789 | 937 | 9.86 | 1071 | 1400 | 1563 | 17.50 |
-| `cycle.semaphore_fpu` | 935 | 958 | 1332 | 11.97 | 1269 | 1592 | 1755 | 19.90 |
-| `cycle.signal` | 827 | 828 | 973 | 10.35 | 997 | 1002 | 1137 | 12.53 |
-| `cycle.notify` | 741 | 765 | 909 | 9.56 | 956 | 962 | 1382 | 12.03 |
-| `cycle.queue` | 927 | 929 | 1060 | 11.61 | 1624 | 1630 | 1787 | 20.38 |
-| `cycle.mailbox` | 912 | 915 | 1056 | 11.44 | 1309 | 1626 | 1778 | 20.32 |
-| `cycle.stack` | 856 | 907 | 1058 | 11.34 | — | — | — | — |
-| `cycle.dynqueue` | 879 | 899 | 1421 | 11.24 | — | — | — | — |
-| `cycle.flags` | 893 | 894 | 1040 | 11.18 | 1169 | 1177 | 1531 | 14.71 |
+| `cycle.semaphore` | 757 | 758 | 871 | 9.47 | 1056 | 1392 | 1530 | 17.40 |
+| `cycle.semaphore_fpu` | 952 | 972 | 1194 | 12.15 | 1268 | 1584 | 1737 | 19.80 |
+| `cycle.signal` | 843 | 844 | 958 | 10.55 | 983 | 984 | 1117 | 12.30 |
+| `cycle.notify` | 714 | 745 | 850 | 9.31 | 952 | 953 | 1370 | 11.91 |
+| `cycle.queue` | 967 | 968 | 1068 | 12.10 | 1620 | 1624 | 1773 | 20.30 |
+| `cycle.mailbox` | 901 | 902 | 1001 | 11.28 | 1315 | 1623 | 1773 | 20.29 |
+| `cycle.stack` | 881 | 925 | 1023 | 11.56 | — | — | — | — |
+| `cycle.dynqueue` | 870 | 886 | 1206 | 11.07 | — | — | — | — |
+| `cycle.flags` | 912 | 914 | 1015 | 11.43 | 1168 | 1169 | 1526 | 14.61 |
 
 #### Waking a less urgent task: no switch follows
 
@@ -857,14 +814,14 @@ Cycles (microPlasma 80 MHz / FreeRTOS 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `ready.semaphore` | 229 | 229 | 229 | 2.86 | 300 | 300 | 300 | 3.75 |
-| `ready.signal` | 194 | 194 | 194 | 2.42 | 249 | 249 | 249 | 3.11 |
-| `ready.notify` | 186 | 186 | 186 | 2.33 | 247 | 247 | 247 | 3.09 |
-| `ready.queue` | 307 | 307 | 307 | 3.84 | 375 | 381 | 382 | 4.76 |
-| `ready.mailbox` | 257 | 257 | 257 | 3.21 | 381 | 381 | 381 | 4.76 |
-| `ready.stack` | 256 | 256 | 256 | 3.20 | — | — | — | — |
-| `ready.dynqueue` | 258 | 265 | 377 | 3.31 | — | — | — | — |
-| `ready.flags` | 243 | 243 | 243 | 3.04 | 334 | 334 | 334 | 4.17 |
+| `ready.semaphore` | 231 | 231 | 231 | 2.89 | 299 | 299 | 299 | 3.74 |
+| `ready.signal` | 201 | 201 | 201 | 2.51 | 248 | 248 | 248 | 3.10 |
+| `ready.notify` | 181 | 181 | 181 | 2.26 | 242 | 242 | 242 | 3.02 |
+| `ready.queue` | 316 | 316 | 316 | 3.95 | 374 | 380 | 381 | 4.75 |
+| `ready.mailbox` | 256 | 256 | 256 | 3.20 | 380 | 380 | 380 | 4.75 |
+| `ready.stack` | 273 | 273 | 273 | 3.41 | — | — | — | — |
+| `ready.dynqueue` | 279 | 289 | 443 | 3.61 | — | — | — | — |
+| `ready.flags` | 253 | 253 | 253 | 3.16 | 335 | 335 | 335 | 4.19 |
 
 #### Interrupts
 
@@ -873,9 +830,9 @@ Cycles (microPlasma 80 MHz / FreeRTOS 80 MHz)
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `irq.entry` | 24 | 24 | 42 | 0.30 | 27 | 27 | 40 | 0.34 |
-| `irq.to_task` | 432 | 438 | 558 | 5.47 | 413 | 413 | 523 | 5.16 |
-| `irq.above_barrier` | 26 | 33 | 43 | 0.41 | 22 | 27 | 33 | 0.34 |
-| `irq.below_barrier` | 27 | 41 | 280 | 0.51 | 26 | 63 | 307 | 0.79 |
+| `irq.to_task` | 445 | 445 | 537 | 5.56 | 411 | 411 | 419 | 5.14 |
+| `irq.above_barrier` | 27 | 34 | 43 | 0.42 | 22 | 27 | 33 | 0.34 |
+| `irq.below_barrier` | 26 | 42 | 282 | 0.53 | 26 | 60 | 306 | 0.75 |
 
 #### Scheduling with more ready priorities
 
@@ -883,10 +840,10 @@ Cycles (microPlasma 80 MHz / FreeRTOS 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `scaling.1_priority` | 120 | 120 | 277 | 1.50 | 118 | 119 | 285 | 1.49 |
-| `scaling.2_priorities` | 117 | 120 | 277 | 1.50 | 119 | 119 | 270 | 1.49 |
-| `scaling.8_priorities` | 120 | 120 | 173 | 1.50 | 119 | 119 | 282 | 1.49 |
-| `scaling.28_priorities` | 120 | 120 | 279 | 1.50 | 119 | 119 | 282 | 1.49 |
+| `scaling.1_priority` | 119 | 119 | 165 | 1.49 | 118 | 118 | 163 | 1.48 |
+| `scaling.2_priorities` | 119 | 119 | 166 | 1.49 | 118 | 118 | 263 | 1.48 |
+| `scaling.8_priorities` | 119 | 119 | 166 | 1.49 | 118 | 118 | 263 | 1.48 |
+| `scaling.28_priorities` | 119 | 119 | 166 | 1.49 | 118 | 118 | 263 | 1.48 |
 
 #### Cost of a tick
 
@@ -894,10 +851,10 @@ Cycles (microPlasma 80 MHz / FreeRTOS 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `tick.0_waiting` | 75 | 75 | 117 | 0.94 | 76 | 76 | 117 | 0.95 |
-| `tick.1_waiting` | 79 | 79 | 119 | 0.99 | 76 | 76 | 103 | 0.95 |
-| `tick.8_waiting` | 79 | 79 | 119 | 0.99 | 76 | 76 | 106 | 0.95 |
-| `tick.32_waiting` | 79 | 79 | 119 | 0.99 | 76 | 76 | 106 | 0.95 |
+| `tick.0_waiting` | 39 | 39 | 64 | 0.49 | 64 | 64 | 103 | 0.80 |
+| `tick.1_waiting` | 43 | 43 | 68 | 0.54 | 64 | 64 | 91 | 0.80 |
+| `tick.8_waiting` | 43 | 43 | 68 | 0.54 | 64 | 64 | 94 | 0.80 |
+| `tick.32_waiting` | 43 | 43 | 68 | 0.54 | 64 | 64 | 94 | 0.80 |
 
 #### Periodic wake-ups: interval in cycles
 
@@ -905,8 +862,8 @@ Cycles (microPlasma 80 MHz / FreeRTOS 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `time.delayuntil` | 79955 | 79999 | 80053 | 999.99 | 79969 | 79999 | 80000 | 999.99 |
-| `time.timer` | 79934 | 79999 | 80063 | 999.99 | 79940 | 79999 | 80062 | 999.99 |
+| `time.delayuntil` | 79945 | 79999 | 80035 | 999.99 | 79745 | 79999 | 80000 | 999.99 |
+| `time.timer` | 79898 | 80000 | 80059 | 1000.00 | 79939 | 79999 | 80064 | 999.99 |
 
 #### select()
 
@@ -914,19 +871,19 @@ Cycles (microPlasma 80 MHz / FreeRTOS 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `select.send` | 336 | 336 | 467 | 4.20 | 293 | 296 | 425 | 3.70 |
-| `select.2_first` | 685 | 686 | 845 | 8.57 | 336 | 336 | 454 | 4.20 |
-| `select.2_last` | 693 | 694 | 839 | 8.68 | 343 | 343 | 457 | 4.29 |
-| `select.4_first` | 771 | 772 | 918 | 9.65 | 356 | 356 | 509 | 4.45 |
-| `select.4_last` | 801 | 802 | 958 | 10.03 | 360 | 360 | 479 | 4.50 |
-| `select.8_first` | 955 | 957 | 1109 | 11.96 | 356 | 356 | 471 | 4.45 |
-| `select.8_last` | 1041 | 1044 | 1513 | 13.05 | 381 | 381 | 495 | 4.76 |
-| `select.wake_2` | 1191 | 1195 | 1324 | 14.94 | 938 | 940 | 1054 | 11.75 |
-| `select.wake_8` | 1272 | 1276 | 1405 | 15.95 | 977 | 979 | 1090 | 12.24 |
-| `select.cycle_2` | 1956 | 1962 | 2122 | 24.52 | 1860 | 1863 | 2014 | 23.29 |
-| `select.cycle_8` | 2340 | 2346 | 2496 | 29.32 | 1899 | 1903 | 2059 | 23.79 |
-| `select.8_stale` | 2188 | 2192 | 2373 | 27.40 | — | — | — | — |
-| `select.2_shared` | 538 | 539 | 704 | 6.74 | — | — | — | — |
+| `select.send` | 336 | 351 | 450 | 4.39 | 293 | 296 | 406 | 3.70 |
+| `select.2_first` | 685 | 685 | 796 | 8.56 | 336 | 336 | 446 | 4.20 |
+| `select.2_last` | 696 | 696 | 801 | 8.70 | 343 | 343 | 449 | 4.29 |
+| `select.4_first` | 778 | 778 | 888 | 9.72 | 356 | 356 | 462 | 4.45 |
+| `select.4_last` | 809 | 809 | 964 | 10.11 | 360 | 360 | 499 | 4.50 |
+| `select.8_first` | 961 | 963 | 1101 | 12.04 | 356 | 356 | 499 | 4.45 |
+| `select.8_last` | 1048 | 1050 | 1517 | 13.12 | 381 | 381 | 488 | 4.76 |
+| `select.wake_2` | 1172 | 1173 | 1277 | 14.66 | 939 | 944 | 1049 | 11.80 |
+| `select.wake_8` | 1262 | 1263 | 1361 | 15.79 | 978 | 982 | 1088 | 12.28 |
+| `select.cycle_2` | 1933 | 1935 | 2057 | 24.19 | 1867 | 1873 | 2007 | 23.41 |
+| `select.cycle_8` | 2330 | 2332 | 2437 | 29.15 | 1906 | 1912 | 2044 | 23.90 |
+| `select.8_stale` | 2190 | 2193 | 2298 | 27.41 | — | — | — | — |
+| `select.2_shared` | 538 | 538 | 645 | 6.72 | — | — | — | — |
 
 #### Locks with a waiting task
 
@@ -934,12 +891,12 @@ Cycles (microPlasma 80 MHz / FreeRTOS 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `contention.lock_substitute` | 178 | 178 | 183 | 2.23 | 1051 | 1053 | 1205 | 13.16 |
-| `contention.lock_handoff` | 193 | 193 | 315 | 2.41 | 621 | 621 | 734 | 7.76 |
-| `contention.lock_inversion` | 1022 | 1023 | 1187 | 12.79 | 2415 | 2418 | 2565 | 30.23 |
-| `contention.mutexslim_block` | 371 | 371 | 490 | 4.64 | 862 | 866 | 1019 | 10.82 |
-| `contention.mutexslim_handoff` | 334 | 334 | 448 | 4.17 | 442 | 442 | 552 | 5.53 |
-| `contention.mutexslim_inversion` | 4896 | 4902 | 5321 | 61.27 | 5786 | 6126 | 6286 | 76.58 |
+| `contention.lock_substitute` | 174 | 178 | 272 | 2.23 | 1038 | 1040 | 1185 | 13.00 |
+| `contention.lock_handoff` | 193 | 193 | 287 | 2.41 | 625 | 625 | 723 | 7.81 |
+| `contention.lock_inversion` | 1019 | 1023 | 1159 | 12.79 | 2406 | 2408 | 2554 | 30.10 |
+| `contention.mutexslim_block` | 380 | 380 | 477 | 4.75 | 859 | 860 | 1001 | 10.75 |
+| `contention.mutexslim_handoff` | 335 | 335 | 340 | 4.19 | 440 | 440 | 574 | 5.50 |
+| `contention.mutexslim_inversion` | 4899 | 4902 | 5159 | 61.27 | 5778 | 6111 | 6263 | 76.39 |
 
 #### The heap: new and delete
 
@@ -947,15 +904,14 @@ Cycles (microPlasma 80 MHz / FreeRTOS 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `heap.new_delete` | 220 | 220 | 332 | 2.75 | 347 | 347 | 497 | 4.34 |
-| `heap.new_16` | 82 | 82 | 210 | 1.02 | 189 | 189 | 307 | 2.36 |
-| `heap.delete_16` | 45 | 45 | 55 | 0.56 | 165 | 165 | 277 | 2.06 |
-| `heap.new_128` | 82 | 82 | 211 | 1.02 | 189 | 189 | 301 | 2.36 |
-| `heap.delete_128` | 45 | 45 | 55 | 0.56 | 165 | 165 | 280 | 2.06 |
-| `heap.new_1024` | 82 | 82 | 199 | 1.02 | 189 | 189 | 301 | 2.36 |
-| `heap.delete_1024` | 45 | 45 | 165 | 0.56 | 165 | 165 | 177 | 2.06 |
-| `heap.delete_full` | 153 | 153 | 265 | 1.91 | — | — | — | — |
-| `heap.new_holes` | 343 | 343 | 455 | 4.29 | 523 | 524 | 661 | 6.55 |
+| `heap.new_delete` | 128 | 128 | 229 | 1.60 | 346 | 347 | 487 | 4.34 |
+| `heap.new_16` | 106 | 106 | 211 | 1.32 | 189 | 189 | 329 | 2.36 |
+| `heap.delete_16` | 49 | 49 | 152 | 0.61 | 165 | 165 | 293 | 2.06 |
+| `heap.new_128` | 106 | 106 | 212 | 1.32 | 189 | 189 | 352 | 2.36 |
+| `heap.delete_128` | 49 | 49 | 151 | 0.61 | 165 | 165 | 297 | 2.06 |
+| `heap.new_1024` | 106 | 106 | 211 | 1.32 | 189 | 189 | 341 | 2.36 |
+| `heap.delete_1024` | 49 | 49 | 49 | 0.61 | 165 | 165 | 306 | 2.06 |
+| `heap.new_holes` | 367 | 367 | 492 | 4.59 | 523 | 524 | 653 | 6.55 |
 
 #### Primitives and data transfer, without contention
 
@@ -963,25 +919,25 @@ Cycles (microPlasma 80 MHz / FreeRTOS 80 MHz)
 
 | Measurement | min | mean | max | mean µs | min | mean | max | mean µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `semaphore.release_wait` | 117 | 117 | 247 | 1.46 | 208 | 208 | 331 | 2.60 |
-| `lock.lock_unlock` | 62 | 62 | 78 | 0.78 | — | — | — | — |
-| `mutex.retain_release` | 62 | 62 | 151 | 0.78 | 251 | 251 | 392 | 3.14 |
-| `mutexslim.retain_release` | 68 | 68 | 155 | 0.85 | 322 | 322 | 475 | 4.03 |
-| `rdwrlock.reader` | 82 | 82 | 169 | 1.02 | — | — | — | — |
-| `rdwrlock.writer` | 129 | 129 | 216 | 1.61 | — | — | — | — |
-| `flags.set_wait_reset` | 128 | 128 | 218 | 1.60 | 342 | 342 | 494 | 4.28 |
-| `event.set_wait` | 85 | 85 | 212 | 1.06 | — | — | — | — |
-| `integral.increment` | 93 | 93 | 180 | 1.16 | — | — | — | — |
-| `countdown.decrement` | 58 | 58 | 145 | 0.72 | — | — | — | — |
-| `signal.self_await` | 61 | 61 | 149 | 0.76 | 207 | 207 | 319 | 2.59 |
-| `notify.self_clear` | 45 | 45 | 58 | 0.56 | 195 | 195 | 289 | 2.44 |
-| `queue.u32_send_receive` | 189 | 189 | 319 | 2.36 | 295 | 295 | 434 | 3.69 |
-| `queue.64b_send_receive` | 266 | 266 | 392 | 3.33 | 404 | 404 | 536 | 5.05 |
-| `queue.string_move` | 403 | 404 | 572 | 5.05 | — | — | — | — |
-| `mailbox.send_receive` | 112 | 112 | 239 | 1.40 | 308 | 308 | 441 | 3.85 |
-| `stack.push_pop` | 123 | 123 | 249 | 1.54 | — | — | — | — |
-| `dynqueue.send_receive` | 197 | 219 | 539 | 2.74 | — | — | — | — |
-| `list.add_remove` | 151 | 151 | 281 | 1.89 | — | — | — | — |
-| `mempool.malloc_free` | 194 | 194 | 320 | 2.42 | — | — | — | — |
+| `semaphore.release_wait` | 117 | 117 | 219 | 1.46 | 208 | 208 | 316 | 2.60 |
+| `lock.lock_unlock` | 62 | 62 | 133 | 0.78 | — | — | — | — |
+| `mutex.retain_release` | 62 | 62 | 135 | 0.78 | 251 | 251 | 393 | 3.14 |
+| `mutexslim.retain_release` | 68 | 68 | 141 | 0.85 | 322 | 322 | 426 | 4.03 |
+| `rdwrlock.reader` | 82 | 82 | 154 | 1.02 | — | — | — | — |
+| `rdwrlock.writer` | 129 | 129 | 203 | 1.61 | — | — | — | — |
+| `flags.set_wait_reset` | 128 | 128 | 200 | 1.60 | 342 | 342 | 443 | 4.28 |
+| `event.set_wait` | 85 | 85 | 132 | 1.06 | — | — | — | — |
+| `integral.increment` | 93 | 93 | 165 | 1.16 | — | — | — | — |
+| `countdown.decrement` | 58 | 58 | 130 | 0.72 | — | — | — | — |
+| `signal.self_await` | 61 | 61 | 133 | 0.76 | 207 | 207 | 308 | 2.59 |
+| `notify.self_clear` | 45 | 45 | 118 | 0.56 | 195 | 195 | 296 | 2.44 |
+| `queue.u32_send_receive` | 189 | 189 | 291 | 2.36 | 295 | 295 | 415 | 3.69 |
+| `queue.64b_send_receive` | 266 | 266 | 364 | 3.33 | 404 | 405 | 552 | 5.06 |
+| `queue.string_move` | 402 | 403 | 591 | 5.04 | — | — | — | — |
+| `mailbox.send_receive` | 112 | 112 | 211 | 1.40 | 308 | 308 | 464 | 3.85 |
+| `stack.push_pop` | 123 | 123 | 195 | 1.54 | — | — | — | — |
+| `dynqueue.send_receive` | 197 | 210 | 482 | 2.62 | — | — | — | — |
+| `list.add_remove` | 151 | 151 | 249 | 1.89 | — | — | — | — |
+| `mempool.malloc_free` | 194 | 194 | 292 | 2.42 | — | — | — | — |
 
 </details>

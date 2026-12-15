@@ -30,15 +30,16 @@
  * itself, for 16, 128 and 1024 bytes
  *
  *   heap.new_<n>        new uint8_t[n] on a heap in its usual shape: one large
- *                       free block, carved from its end
- *   heap.delete_<n>     delete[] of such a block. with the garbage collection
- *                       of the template the block goes into the garbage list,
- *                       and the idle task gives it back later. between two
- *                       measurements the list is emptied, as the idle task
- *                       does when it gets to run
- *   heap.delete_full    delete[] of 128 bytes while the garbage list is full:
- *                       the delete gives one block back itself. the longest a
- *                       delete takes
+ *                       free block, carved from its end. no block of this size
+ *                       waits in the garbage lists
+ *   heap.delete_<n>     delete[] of such a block: it goes into the garbage list,
+ *                       in recycle mode into the one of its size, and the idle
+ *                       task gives it back later. the lists are emptied between
+ *                       the measurements, as the idle task does when it gets
+ *                       to run
+ *   heap.delete_full    in deferred mode only: delete[] of 128 bytes while the
+ *                       garbage list is full, the delete gives one block back
+ *                       itself. the longest a delete takes
  *   heap.new_holes      new uint8_t[64] with 32 holes of 16 bytes in front of
  *                       the large free block, as static objects deleted at run
  *                       time leave them: the search passes every hole
@@ -53,6 +54,7 @@ class CHeap
 {
     public:
         static constexpr uint32_t SIZES  = 3;
+        static constexpr uint32_t PAIRS  = 8;       // new and delete of one batch in recycle mode
         static constexpr uint32_t FILL   = 64;      // blocks of 128 bytes deleted untimed: more than the garbage list holds
         static constexpr uint32_t BATCH  = 16;      // deletes timed after them
         static constexpr uint32_t HOLES  = 32;
@@ -64,8 +66,59 @@ class CHeap
 
             bench::sample created[SIZES];
             bench::sample deleted[SIZES];
-            bench::sample full;
             bench::sample holes;
+
+        #if ( mP_GARBAGE_COLLECTION == UINT32_MAX )
+            /*
+             * new and delete in batches, the lists emptied after each of them.
+             * emptying them after every single one throws new and delete out of
+             * the cache of the flash accelerator at 120 MHz. the first of a
+             * batch brings them back there and is not counted
+             */
+            for( uint32_t s = 0; s < SIZES; ++s )
+            {
+
+                for( uint32_t done = 0; done < bench::RUNS; done += PAIRS - 1 )
+                {
+                    uint8_t *block[PAIRS];
+
+                    for( uint32_t i = 0; i < PAIRS; ++i )
+                    {
+                        uint32_t t0 = bench::cycles();
+                        uint8_t *p  = new uint8_t[SIZE[s]];
+                        uint32_t t1 = bench::cycles();
+                        _sink       = p;
+                        block[i]    = p;
+
+                        if( ( i > 0 ) && ( done + i <= bench::RUNS ) )
+                        {
+                            created[s].add( t1 - t0 );
+                        }
+
+                    }
+
+                    for( uint32_t i = 0; i < PAIRS; ++i )
+                    {
+                        _sink       = block[i];
+                        uint8_t *p  = _sink;                // in a register before t0
+                        uint32_t t0 = bench::cycles();
+                        delete[] p;
+                        uint32_t t1 = bench::cycles();
+
+                        if( ( i > 0 ) && ( done + i <= bench::RUNS ) )
+                        {
+                            deleted[s].add( t1 - t0 );
+                        }
+
+                    }
+
+                    mP::kernel::GarbageCollection();
+                }
+
+            }
+
+        #else
+            bench::sample full;
 
             /*
              * new and delete of one block, the garbage list emptied in between
@@ -125,6 +178,8 @@ class CHeap
                 mP::kernel::GarbageCollection();
             }
 
+        #endif
+
             /*
              * 32 holes in front of the large free block: static blocks, every
              * other one given back again
@@ -168,7 +223,9 @@ class CHeap
             bench::report( "heap.delete_128",  deleted[1] );
             bench::report( "heap.new_1024",    created[2] );
             bench::report( "heap.delete_1024", deleted[2] );
+        #if ( mP_GARBAGE_COLLECTION != UINT32_MAX )
             bench::report( "heap.delete_full", full );
+        #endif
             bench::report( "heap.new_holes",   holes );
         }
 

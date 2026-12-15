@@ -228,7 +228,7 @@
                                                                                 // 1: true tickless mode, no tick handler will be called, no timeouts are possible
                                                                                 //    the user may execute his own ticks by calling mP::kernel::ExecuteTick()
 
-#define mP_GARBAGE_COLLECTION                           ( mP_HEAP_SIZE / 16 )   // this switch selects WHICH class mC::heap::gc is - system wide,
+#define mP_GARBAGE_COLLECTION                           UINT32_MAX              // this switch selects WHICH class mC::heap::gc is - system wide,
                                                                                 // there is no per instance choice
                                                                                 // 0: garbage collection disabled
                                                                                 //    the class mC::heap::gc is not declared at all,
@@ -248,8 +248,8 @@
                                                                                 //    CAUTION: write UINT32_MAX literally. -1 is a SIGNED value in the
                                                                                 //             preprocessor and therefore not equal to UINT32_MAX, so it
                                                                                 //             silently selects the deferred mode with a huge cap instead
-                                                                                // CAUTION: the default is derived from mP_HEAP_SIZE, so mP_HEAP_SIZE = 0
-                                                                                //          silently disables the garbage collection as well
+                                                                                // CAUTION: with mP_HEAP_SIZE = 0 there is nothing to recycle: set 0 here
+                                                                                //          as well, otherwise every free only waits for the idle task
 
 #define mP_ENABLE_STATIC_RECYCLE                        0                       // 0: heap static memory block recycle disabled
                                                                                 // 1: heap static memory block recycle enabled
@@ -262,7 +262,7 @@
                                                                                 // static region, staticalloc() is plain malloc() and there is nothing
                                                                                 // to recycle. the combination is rejected by a static_assert.
 
-#define mP_ENABLE_TIMESLICE                             1                       // 0: timeslice is not supported
+#define mP_ENABLE_TIMESLICE                             0                       // 0: timeslice is not supported
                                                                                 // n: length of the time slice in TICKS - tasks of equal priority are
                                                                                 //    switched every n ticks, provided a second one of that priority is
                                                                                 //    ready. the slice is reloaded on EVERY context switch, so a task that

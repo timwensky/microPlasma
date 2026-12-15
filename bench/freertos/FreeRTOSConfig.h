@@ -33,7 +33,7 @@
  *   - no checks: no configASSERT, no stack overflow check, no trace, no run
  *     time statistics, no hooks. microPlasma checks nothing either
  *   - the next task found with one instruction (CLZ), 32 priorities, time
- *     slicing on, a tick of 1 ms - as microPlasma
+ *     slicing off, a tick of 1 ms - as microPlasma
  *   - the barrier at priority 8, as mP_NVIC_HIGHEST_PRIORITY; the kernel
  *     itself at the least urgent priority
  *   - heap_4 of the size of the heap of microPlasma
@@ -73,7 +73,7 @@ extern uint32_t SystemCoreClock;
  * scheduling
  */
 #define configUSE_PREEMPTION                        1
-#define configUSE_TIME_SLICING                      1               // as mP_ENABLE_TIMESLICE 1: equal priorities share every tick
+#define configUSE_TIME_SLICING                      0               // as mP_ENABLE_TIMESLICE 0: the tick switches no tasks of equal priority
 #define configUSE_PORT_OPTIMISED_TASK_SELECTION     1               // CLZ, as microPlasma
 #define configMAX_PRIORITIES                        32              // as microPlasma
 #define configIDLE_SHOULD_YIELD                     1
