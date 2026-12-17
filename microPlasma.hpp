@@ -39,9 +39,9 @@
  * preprocessor, e.g. #if ( mP_VERSION_MAJOR >= 2 )
  */
 #define mP_VERSION_MAJOR    2
-#define mP_VERSION_MINOR    0
+#define mP_VERSION_MINOR    1
 #define mP_VERSION_PATCH    0
-#define mP_VERSION_STRING   "2.0.0"
+#define mP_VERSION_STRING   "2.1.0"
 
 /**
  * include files
@@ -659,8 +659,10 @@ class kernel final: private mC::microCore
         /*
          * adds a block of memory, external RAM for instance, to the application heap:
          * the heap of microPlasma (mP_APPLICATION_HEAP 0) or the heap of the
-         * application (mP_APPLICATION_HEAP n). with mP_APPLICATION_HEAP 1 (malloc/free
-         * of the C library) it does nothing, so does a nullptr or a size of 0.
+         * application (mP_APPLICATION_HEAP n). it does nothing where new uses
+         * malloc/free of the C library: with mP_APPLICATION_HEAP 1, and with
+         * mP_APPLICATION_HEAP 0 when mP_HEAP_SIZE is 0. a nullptr or a size of 0 does
+         * nothing either.
          * the memory must stay valid for as long as the system runs.
          */
         static void AddHeapMemory( void * const mem_p, size_t size );

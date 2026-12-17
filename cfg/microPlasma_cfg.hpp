@@ -261,11 +261,11 @@
                                                                                 //          as well, otherwise every free only waits for the idle task
 
 #define mP_ENABLE_STATIC_RECYCLE                        0                       // 0: a static block freed at run time returns to the common heap
-                                                                                // 1: it goes into a pool that only static allocations draw from. it leaves
-                                                                                //    no hole in front of the dynamic memory, so allocation keeps its
-                                                                                //    typical O(1). the cost: new never gets the memory in the pool back.
-                                                                                //    it suits blocks that are created again in the same sizes, with
-                                                                                //    changing sizes the pool only grows. explained in 01_mC_heap.hpp
+                                                                                // 1: it goes into a pool of its own, where free neighbours are joined, and
+                                                                                //    static allocations look there first. it leaves no hole in front of
+                                                                                //    the dynamic memory, so allocation keeps its typical O(1). new takes
+                                                                                //    from the pool only when the heap has nothing left. explained in
+                                                                                //    01_mC_heap.hpp
                                                                                 // requires mP_HEAP_SIZE > 0: without the microPlasma heap there is no
                                                                                 // static region, staticalloc() is plain malloc() and there is nothing
                                                                                 // to recycle. the combination is rejected by a static_assert.

@@ -36,6 +36,7 @@
  * include files
  *******************************************************************************
  */
+#include <cstdlib>
 
 /**
  * namespace
@@ -352,39 +353,36 @@ class heap
 
 #if ( mP_ENABLE_STATIC_RECYCLE != 0 )
         /*
-         * static-recycle pool
-         * ===================
+         * static region and pool
+         * ======================
          *
          * staticalloc() allocates at the heap-front, heapAlloc() at the tail.
-         * this separation keeps the front-most dynamic free-block large and
-         * contiguous, giving heapAlloc() typical-O(1) behaviour. freeing a
-         * static block back into the dynamic free-list would puncture a hole
-         * into the static region, breaking that property.
+         * this separation keeps the front-most free block large and
+         * contiguous, giving heapAlloc() typical-O(1) behaviour. a static
+         * block freed into the free list would puncture a hole into the
+         * static region: every heapAlloc() would walk past it, and dynamic
+         * data would settle in it.
          *
-         * the pool is a holding area for freed static blocks: a size-sorted
-         * (ascending) singly-linked list using the same memlnk_t header
-         * layout as the dynamic free-list. first-fit on this list is
-         * therefore best-fit. blocks in the pool carry no marker bit -
-         * memfree() routes a freed block geometrically (address relative
-         * to head_p), staticalloc() consults the pool before falling back
-         * to heapStaticAlloc().
+         * so the static region is a heap of its own. what is freed in it
+         * goes into a free list of its own, the pool, and the functions of
+         * the heap keep it: heapFree() sorts it by address and joins
+         * neighbours, heapStaticAlloc() takes from the front. blocks carry
+         * no marker bit, memfree() goes by the address, see owns().
          *
-         * strategy: head_p adjacency only, no pool-internal coalescing.
-         * memfree() routes head_p-adjacent static blocks straight back to
-         * the dynamic free-list (preserves the large-front invariant).
-         * everything else stays in the pool. we do not scan the pool for
-         * address-adjacent neighbours of a freed block - the pool is
-         * size-sorted, so such hits would be coincidental for full
-         * O(N_pool) cost.
+         * the two heaps help each other out:
          *
-         * pool size may grow monotonically. blocks that never get reused
-         * via a matching staticalloc() and never become head_p-adjacent
-         * stay in the pool for the lifetime of the system. this is
-         * acceptable because staticalloc is designed for long-lived
-         * objects (tasks, mutexes, queues) that typically are not freed at
-         * all. a non-empty pool indicates unusual teardown patterns, not a
-         * bug. LIFO teardown is fully reclaimed (every free is
-         * head_p-adjacent at the moment of its free).
+         *   staticalloc()  the pool first, then the heap
+         *   memalloc()     the heap first, then the pool
+         *   memfree()      what lies in the static region goes into the
+         *                  pool, also a block that memalloc() took from
+         *                  there. everything else goes where it goes
+         *                  without the pool
+         *
+         * the pool keeps its last block, even when free memory of the heap
+         * follows it. heapAlloc() looks at the front first: it would take
+         * that place at once, and the next static block would end up
+         * between dynamic ones. the two are joined when a static block finds
+         * no place in the pool or memalloc() none at all, see poolJoin().
          */
         class spool
         {
@@ -397,62 +395,48 @@ class heap
                  * heap::_head_p / heap::heapMemory. a member-initializer
                  * would defeat that - C++ runs the constructor anyway and
                  * would overwrite __no_init storage at static-init time.
-                 * heap::initialize() sets _spool._head_p = nullptr explicitly.
+                 * heap::initialize() sets _head_p and _end_p explicitly.
                  */
 
                 /*
-                 * insert a freed static block into the size-sorted pool.
-                 * the memfree wrapper has already determined the block is
-                 * a true pool candidate (in the static region, not adjacent
-                 * to head_p) and provisionally accounted it as pool:
-                 *   CurrentUsedHeap -= size, CurrentPoolHeap += size
+                 * whether a block lies in the static region, which reaches from
+                 * the start of the heap to _end_p. in it lie the static blocks,
+                 * the pool, and what memalloc() took from the pool.
+                 * staticalloc() moves its end up, see extend(), poolJoin()
+                 * moves it down.
+                 *
+                 * NOTE
+                 * the first free block must not be taken for that end. it lies
+                 * behind the static region only as long as the large free block
+                 * exists. once that is used up, the first free block is a hole
+                 * between dynamic blocks, and every dynamic block ahead of it
+                 * would be taken for one of the static region.
                  */
-                void add( void *mem_p )
+                mP_INLINE
+                bool owns( const memlnk_t *lnk_p ) const
                 {
-                    memlnk_t *lnk_p = (memlnk_t *) ( ( (uint8_t *) mem_p ) - OVERHEAD );
-                    memlnk_t *prev_p = nullptr;
-                    memlnk_t *next_p;
-
-                    for( next_p = _head_p; ( next_p != nullptr ) && ( next_p->size < lnk_p->size ); next_p = next_p->next_p )
-                    {
-                        prev_p = next_p;
-                    }
-
-                    insertAfter( prev_p, lnk_p, _head_p );
+                    return( ( (const uint8_t *) lnk_p >= heapMemory ) &&
+                            ( (const uint8_t *) lnk_p <  _end_p     ) );
                 }
 
                 /*
-                 * first-fit lookup (= best-fit due to ascending size-sort).
-                 * size is the gross size including OVERHEAD. on hit, decrements
-                 * CurrentPoolHeap; the caller accounts the user-portion against
-                 * CurrentUsedHeap.
+                 * a new static block from the free list: it belongs to the static
+                 * region when it starts at its end. one that had to come from a
+                 * hole further up does not, and is freed like a dynamic one.
                  */
-                void *remove( size_t size )
+                void extend( const void *mem_p )
                 {
-                    memlnk_t *prev_p = nullptr;
-                    memlnk_t *lnk_p;
 
-                    for( lnk_p = _head_p; ( lnk_p != nullptr ) && ( lnk_p->size < size ); lnk_p = lnk_p->next_p )
+                    if( const memlnk_t *lnk_p = (const memlnk_t *) ( ( (const uint8_t *) mem_p ) - OVERHEAD ); (const uint8_t *) lnk_p == _end_p )
                     {
-                        prev_p = lnk_p;
+                        _end_p += lnk_p->size;
                     }
 
-                    if( lnk_p != nullptr )
-                    {
-                    #if( mP_ENABLE_HEAP_ANALYSIS != 0 )
-                        CurrentPoolHeap -= lnk_p->size;
-                    #endif
-
-                        removeAfter( prev_p, _head_p );
-
-                        lnk_p = (memlnk_t *) ( ( (uint8_t *) lnk_p ) + OVERHEAD );
-                    }
-
-                    return( (void *) lnk_p );
                 }
 
             private:
-                memlnk_t *_head_p;
+                memlnk_t *_head_p;          // the pool: the free blocks of the static region
+                uint8_t  *_end_p;           // the end of the static region, see owns()
         };
 #endif  // #if ( mP_ENABLE_STATIC_RECYCLE != 0 )
 
@@ -581,12 +565,21 @@ class heap
                 }
             #endif
 
-            #else
-                size  += OVERHEAD + ALIGNMENT - 1;
-                size  &= ~( ALIGNMENT - 1 );
-                mem_p  = (uint8_t *) malloc( size );
+            #if ( mP_ENABLE_STATIC_RECYCLE != 0 )
+                /*
+                 * nothing left in the heap: from the static region
+                 */
+                if( mem_p == nullptr )
+                {
+                    mem_p = (uint8_t *) poolAlloc( size );
+                }
+            #endif
 
-                if( mem_p != nullptr )
+            #else
+                size += OVERHEAD + ALIGNMENT - 1;
+                size &= ~( ALIGNMENT - 1 );
+
+                if( mem_p = (uint8_t *) malloc( size ); mem_p != nullptr )
                 {
                     ( (memlnk_t *) mem_p )->size = size;
                     mem_p                       += OVERHEAD;
@@ -602,12 +595,8 @@ class heap
          * microPlasma static heap, globally accessable
          ***********************************************************************
          *
-         * with mP_ENABLE_STATIC_RECYCLE != 0: the pool is consulted first;
-         * on hit the block is reused (split if remainder >= MIN_SIZE), on
-         * miss heapStaticAlloc serves from the front of the dynamic
-         * free-list. no marker bit needed - blocks live in the static
-         * region (before head_p), so memfree() routes them via geometric
-         * address test.
+         * with mP_ENABLE_STATIC_RECYCLE != 0 the pool is consulted first, on
+         * a miss heapStaticAlloc serves from the front of the free list.
          */
         mP_INLINE
         static void *staticalloc( size_t size )
@@ -650,14 +639,8 @@ class heap
 
             #else  // mP_ENABLE_STATIC_RECYCLE != 0
                 /*
-                 * try the pool first; on miss, fall through to
-                 * heapStaticAlloc. poolStaticAlloc() is factored out as
-                 * a separate (non-inline) function to keep staticalloc()
-                 * compact - the pool-hit/split sequence is the bulk of
-                 * the recycle path and reads cleaner behind its own
-                 * boundary. either way the result lives in the static
-                 * region (before head_p), so memfree() recognises it as
-                 * static via the geometric address test - no marker bit.
+                 * poolStaticAlloc() is a separate (non-inline) function to
+                 * keep staticalloc() compact.
                  */
             #if ( mP_EXTERNAL_HEAP_INIT == 0 )
                 /*
@@ -665,49 +648,19 @@ class heap
                  * since _spool is __no_init.
                  */
                 static memlnk_t*& head_p = initialize();
+
+                mem_p = (uint8_t *) poolStaticAlloc( head_p, size );
+            #else
+                mem_p = (uint8_t *) poolStaticAlloc( _head_p, size );
             #endif
-
-                if( mem_p = (uint8_t *) poolStaticAlloc( size ); mem_p == nullptr )
-                {
-                    /*
-                     * pool miss: fall back to heapStaticAlloc.
-                     */
-                #if ( mP_EXTERNAL_HEAP_INIT == 0 )
-                    mem_p = (uint8_t *) heapStaticAlloc( head_p, size );
-                #else
-                    mem_p = (uint8_t *) heapStaticAlloc( _head_p, size );
-                #endif
-
-                #if( mP_ENABLE_HEAP_ANALYSIS != 0 )
-                    if( mem_p != nullptr )
-                    {
-                        size             = bruttosize( (void *) mem_p );
-                        CurrentUsedHeap += size;
-                        CurrentFreeHeap -= size;
-
-                        if( MaxUsedHeap < CurrentUsedHeap )
-                        {
-                            MaxUsedHeap = CurrentUsedHeap;
-                        }
-
-                        if( MinFreeHeap > CurrentFreeHeap )
-                        {
-                            MinFreeHeap = CurrentFreeHeap;
-                        }
-
-                    }
-                #endif
-
-                }
 
             #endif  // mP_ENABLE_STATIC_RECYCLE
 
             #else
-                size  += OVERHEAD + ALIGNMENT - 1;
-                size  &= ~( ALIGNMENT - 1 );
-                mem_p  = (uint8_t *) malloc( size );
+                size += OVERHEAD + ALIGNMENT - 1;
+                size &= ~( ALIGNMENT - 1 );
 
-                if( mem_p != nullptr )
+                if( mem_p = (uint8_t *) malloc( size ); mem_p != nullptr )
                 {
                     ( (memlnk_t *) mem_p )->size = size;
                     mem_p                       += OVERHEAD;
@@ -732,44 +685,16 @@ class heap
                 _gc.add( mem_p );
             #else
                 /*
-                 * geometric routing without a marker bit:
-                 *  - static block in the middle of the static region (before
-                 *    head_p, with a gap to head_p): route into the pool.
-                 *    static blocks must never enter the gc - gc reuse via
-                 *    memalloc would punch a hole into the static region.
-                 *  - everything else: garbage collector. when gc is enabled
-                 *    it is the canonical drain - even head_p-adjacent static
-                 *    blocks go through it (the gc later calls __memfree,
-                 *    which coalesces them into head_p via heapFree).
+                 * geometric routing without a marker bit: a block of the static
+                 * region never enters the garbage collector, every other one
+                 * does
                  */
-                memlnk_t *lnk_p = (memlnk_t *) ( ( (uint8_t *) mem_p ) - OVERHEAD );
-
-                if( ( _head_p != nullptr ) &&
-                    ( lnk_p   <  _head_p ) &&
-                    ( ( ( (uint8_t *) lnk_p ) + lnk_p->size ) != (uint8_t *) _head_p ) )
+                if( _spool.owns( (memlnk_t *) ( ( (uint8_t *) mem_p ) - OVERHEAD ) ) )
                 {
-                    /*
-                     * static block in the middle of the static region: pool.
-                     */
-                #if( mP_ENABLE_HEAP_ANALYSIS != 0 )
-                    size_t size      = lnk_p->size;
-                    CurrentUsedHeap -= size;
-                    CurrentPoolHeap += size;
-
-                    if( MaxPoolHeap < CurrentPoolHeap )
-                    {
-                        MaxPoolHeap = CurrentPoolHeap;
-                    }
-                #endif
-
-                    _spool.add( mem_p );
+                    poolFree( mem_p );
                 }
                 else
                 {
-                    /*
-                     * dynamic block, static block adjacent to head_p, or
-                     * empty free-list: hand to the garbage collector.
-                     */
                     _gc.add( mem_p );
                 }
             #endif
@@ -806,29 +731,14 @@ class heap
                  * geometric routing - mirrors memfree-with-gc above, but
                  * with heapFree as the canonical drain instead of _gc.
                  */
-                memlnk_t *lnk_p = (memlnk_t *) ( ( (uint8_t *) mem_p ) - OVERHEAD );
-
-                if( ( _head_p != nullptr ) &&
-                    ( lnk_p   <  _head_p ) &&
-                    ( ( ( (uint8_t *) lnk_p ) + lnk_p->size ) != (uint8_t *) _head_p ) )
+                if( _spool.owns( (memlnk_t *) ( ( (uint8_t *) mem_p ) - OVERHEAD ) ) )
                 {
-                #if( mP_ENABLE_HEAP_ANALYSIS != 0 )
-                    size_t size      = lnk_p->size;
-                    CurrentUsedHeap -= size;
-                    CurrentPoolHeap += size;
-
-                    if( MaxPoolHeap < CurrentPoolHeap )
-                    {
-                        MaxPoolHeap = CurrentPoolHeap;
-                    }
-                #endif
-
-                    _spool.add( mem_p );
+                    poolFree( mem_p );
                 }
                 else
                 {
                 #if( mP_ENABLE_HEAP_ANALYSIS != 0 )
-                    size_t size      = lnk_p->size;
+                    size_t size      = bruttosize( mem_p );
                     CurrentUsedHeap -= size;
                     CurrentFreeHeap += size;
                 #endif
@@ -858,13 +768,26 @@ class heap
             {
             #if ( mP_HEAP_SIZE > 0 )
 
-            #if( mP_ENABLE_HEAP_ANALYSIS != 0 )
-                size_t previous  = bruttosize( mem_p );
-                CurrentUsedHeap -= previous;
-                CurrentFreeHeap += previous;
+            #if ( mP_ENABLE_STATIC_RECYCLE != 0 )
+                /*
+                 * a block that memalloc() took from the pool goes back there
+                 */
+                if( _spool.owns( (memlnk_t *) ( ( (uint8_t *) mem_p ) - OVERHEAD ) ) )
+                {
+                    poolFree( mem_p );
+                }
+                else
             #endif
+                {
+                #if( mP_ENABLE_HEAP_ANALYSIS != 0 )
+                    size_t previous  = bruttosize( mem_p );
+                    CurrentUsedHeap -= previous;
+                    CurrentFreeHeap += previous;
+                #endif
 
-                heapFree( mem_p, _head_p );
+                    heapFree( mem_p, _head_p );
+                }
+
                 mem_p = heapAlloc( _head_p, size );
 
             #if( mP_ENABLE_HEAP_ANALYSIS != 0 )
@@ -887,18 +810,24 @@ class heap
                 }
             #endif
 
+            #if ( mP_ENABLE_STATIC_RECYCLE != 0 )
+                if( mem_p == nullptr )
+                {
+                    mem_p = poolAlloc( size );
+                }
+            #endif
+
             #else
                 uint8_t *free_p = ( (uint8_t *) mem_p ) - OVERHEAD;
                 free( free_p );
 
-                size  += OVERHEAD + ALIGNMENT - 1;
-                size  &= ~( ALIGNMENT - 1 );
-                mem_p  = (uint8_t *) malloc( size );
+                size += OVERHEAD + ALIGNMENT - 1;
+                size &= ~( ALIGNMENT - 1 );
 
-                if( mem_p != nullptr )
+                if( mem_p = (uint8_t *) malloc( size ); mem_p != nullptr )
                 {
                     ( (memlnk_t *) mem_p )->size = size;
-                    mem_p                       += OVERHEAD;
+                    mem_p                        = ( (uint8_t *) mem_p ) + OVERHEAD;
                 }
             #endif
             }
@@ -951,6 +880,9 @@ class heap
             #endif
             }
             UnlockScheduler();
+        #else
+            (void) mem_p;
+            (void) size;
         #endif
         }
 
@@ -1180,76 +1112,184 @@ class heap
     #if ( mP_ENABLE_STATIC_RECYCLE != 0 )
         private:
             /*
-             * pool path of staticalloc(). factored out non-inline (see
-             * staticalloc() for rationale). returns user-pointer or
-             * nullptr on miss. on hit, splits the block if remainder
-             * >= MIN_SIZE and puts the remainder back into the pool.
+             * the static region as a heap of its own, see class spool. the
+             * functions are not inline on purpose, staticalloc(), memalloc()
+             * and memfree() stay compact.
              * caller must hold LockScheduler.
              */
-            static void *poolStaticAlloc( size_t size )
+
+        #if( mP_ENABLE_HEAP_ANALYSIS != 0 )
+            /*
+             * a block moves from one counter to another one. size is the gross
+             * size of the block.
+             */
+            static void account( size_t& from, size_t& to, size_t size )
             {
-                size_t grossSize  = size + OVERHEAD + ALIGNMENT - 1;
-                       grossSize &= ~( ALIGNMENT - 1 );
+                from -= size;
+                to   += size;
 
-                uint8_t *mem_p = (uint8_t *) _spool.remove( grossSize );
-
-                if( mem_p != nullptr )
+                if( MaxUsedHeap < CurrentUsedHeap )
                 {
-                    /*
-                     * recover the header to read the actual block size,
-                     * which may be larger than grossSize.
-                     */
-                    memlnk_t *hit_p = (memlnk_t *) ( mem_p - OVERHEAD );
-                    size_t    hsize = hit_p->size;
-
-                    if( hsize - grossSize >= MIN_SIZE )
-                    {
-                        memlnk_t *split_p = (memlnk_t *) ( ( (uint8_t *) hit_p ) + grossSize );
-
-                        split_p->size = hsize - grossSize;
-                        hit_p->size   = grossSize;
-
-                        /*
-                         * put the split remainder back into the pool.
-                         * the remainder sits in the static region (just
-                         * above hit_p), not adjacent to head_p. spool::add
-                         * requires the caller to have provisionally
-                         * accounted the block as pool.
-                         */
-                    #if( mP_ENABLE_HEAP_ANALYSIS != 0 )
-                        CurrentPoolHeap += split_p->size;
-
-                        if( MaxPoolHeap < CurrentPoolHeap )
-                        {
-                            MaxPoolHeap = CurrentPoolHeap;
-                        }
-                    #endif
-
-                        _spool.add( (void *) ( ( (uint8_t *) split_p ) + OVERHEAD ) );
-                    }
-
-                #if( mP_ENABLE_HEAP_ANALYSIS != 0 )
-                    /*
-                     * spool::remove already subtracted the original block
-                     * size from CurrentPoolHeap; on split we added the
-                     * remainder back above. bump CurrentUsedHeap by the
-                     * user-visible block size.
-                     */
-                    {
-                        size_t accounted = hit_p->size;
-
-                        CurrentUsedHeap += accounted;
-
-                        if( MaxUsedHeap < CurrentUsedHeap )
-                        {
-                            MaxUsedHeap = CurrentUsedHeap;
-                        }
-
-                    }
-                #endif
+                    MaxUsedHeap = CurrentUsedHeap;
                 }
 
-                return( (void *) mem_p );
+                if( MinFreeHeap > CurrentFreeHeap )
+                {
+                    MinFreeHeap = CurrentFreeHeap;
+                }
+
+                if( MaxPoolHeap < CurrentPoolHeap )
+                {
+                    MaxPoolHeap = CurrentPoolHeap;
+                }
+
+            }
+
+        #endif
+            /*
+             * makes the last block of the pool and the free block of the heap
+             * behind it one, if both together hold size bytes. the static
+             * region then ends ahead of them. returns whether it did.
+             *
+             * the last block is the only one to look at: behind every other
+             * one lies a block in use, heapFree() has joined the free ones.
+             * nothing happens when there is a gap between the two: a static
+             * block behind the last one of the pool, or a dynamic one right
+             * behind the static region.
+             */
+            static bool poolJoin( size_t size )
+            {
+                memlnk_t *prev_p = nullptr;
+                memlnk_t *last_p;
+                memlnk_t *next_p;
+
+                if( last_p = _spool._head_p; last_p == nullptr )
+                {
+                    return( false );
+                }
+
+                while( last_p->next_p != nullptr )
+                {
+                    prev_p = last_p;
+                    last_p = last_p->next_p;
+                }
+
+                size += OVERHEAD + ALIGNMENT - 1;
+                size &= ~( ALIGNMENT - 1 );
+
+                /*
+                 * the first free block behind the static region. one ahead of
+                 * it, in a region that AddHeapMemory() added, would be taken
+                 * first: if it is large enough, there is nothing to join
+                 */
+                for( next_p = _head_p; ( next_p != nullptr ) && ( (uint8_t *) next_p < _spool._end_p ); next_p = next_p->next_p )
+                {
+
+                    if( next_p->size >= size )
+                    {
+                        return( false );
+                    }
+
+                }
+
+                if( ( next_p                                == nullptr            ) ||
+                    ( ( (uint8_t *) last_p ) + last_p->size != (uint8_t *) next_p ) ||
+                    ( last_p->size + next_p->size           <  size               ) )
+                {
+                    return( false );
+                }
+
+            #if( mP_ENABLE_HEAP_ANALYSIS != 0 )
+                account( CurrentPoolHeap, CurrentFreeHeap, last_p->size );
+            #endif
+
+                removeAfter( prev_p, _spool._head_p );
+                _spool._end_p = (uint8_t *) last_p;
+                heapFree( ( (uint8_t *) last_p ) + OVERHEAD, _head_p );
+
+                return( true );
+            }
+
+            /*
+             * staticalloc(): from the pool. on a miss from the heap, starting
+             * in the last block of the pool if that can be joined with the
+             * free memory behind it.
+             */
+            static void *poolStaticAlloc( memlnk_t*& head_p, size_t size )
+            {
+                void *mem_p;
+
+                if( mem_p = heapStaticAlloc( _spool._head_p, size ); mem_p == nullptr )
+                {
+                    poolJoin( size );
+
+                    if( mem_p = heapStaticAlloc( head_p, size ); mem_p != nullptr )
+                    {
+                        _spool.extend( mem_p );
+
+                    #if( mP_ENABLE_HEAP_ANALYSIS != 0 )
+                        account( CurrentFreeHeap, CurrentUsedHeap, bruttosize( mem_p ) );
+                    #endif
+                    }
+
+                }
+            #if( mP_ENABLE_HEAP_ANALYSIS != 0 )
+                else
+                {
+                    account( CurrentPoolHeap, CurrentUsedHeap, bruttosize( mem_p ) );
+                }
+            #endif
+
+                return( mem_p );
+            }
+
+            /*
+             * memalloc() and memrealloc() found nothing in the heap: from the
+             * pool. the block goes back there when it is freed, memfree() goes
+             * by its address. last try: the last block of the pool and the
+             * free memory behind it together.
+             */
+            static void *poolAlloc( size_t size )
+            {
+                void *mem_p;
+
+                if( mem_p = heapAlloc( _spool._head_p, size ); mem_p == nullptr )
+                {
+
+                    if( poolJoin( size ) )
+                    {
+                        mem_p = heapAlloc( _head_p, size );
+
+                    #if( mP_ENABLE_HEAP_ANALYSIS != 0 )
+                        account( CurrentFreeHeap, CurrentUsedHeap, bruttosize( mem_p ) );
+                    #endif
+                    }
+
+                }
+            #if( mP_ENABLE_HEAP_ANALYSIS != 0 )
+                else
+                {
+                    account( CurrentPoolHeap, CurrentUsedHeap, bruttosize( mem_p ) );
+                }
+            #endif
+
+                return( mem_p );
+            }
+
+            /*
+             * memfree() of a block in the static region: into the pool.
+             *
+             * NOTE
+             * it never enters the gc. memalloc() would take it from there and
+             * settle in the static region without need.
+             */
+            static void poolFree( void *mem_p )
+            {
+            #if( mP_ENABLE_HEAP_ANALYSIS != 0 )
+                account( CurrentUsedHeap, CurrentPoolHeap, bruttosize( mem_p ) );
+            #endif
+
+                heapFree( mem_p, _spool._head_p );
             }
     #endif
 
@@ -1358,6 +1398,7 @@ class heap
 
             #if ( mP_ENABLE_STATIC_RECYCLE != 0 )
                 _spool._head_p = nullptr;
+                _spool._end_p  = (uint8_t *) _head_p;       // no static block yet
             #endif
             }
 
@@ -1380,6 +1421,7 @@ class heap
 
         #if ( mP_ENABLE_STATIC_RECYCLE != 0 )
             _spool._head_p = nullptr;
+            _spool._end_p  = (uint8_t *) _head_p;           // no static block yet
         #endif
 
             return( _head_p );
@@ -1455,7 +1497,7 @@ inline heap::gc heap::_gc = heap::gc( []     // no capture-default at namespace 
     /*
      * _spool is __no_init / .noinit (matches heap::_head_p and
      * heap::heapMemory) so its state survives a soft-reset.
-     * heap::initialize() resets _spool._head_p to nullptr explicitly.
+     * heap::initialize() sets it up explicitly.
      * gcc defines it in microPlasma.cpp, see the NOTE at heap::_head_p
      */
     #ifdef __ICCARM__

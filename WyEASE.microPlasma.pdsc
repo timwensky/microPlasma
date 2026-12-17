@@ -25,6 +25,13 @@
   <repository type="git">https://github.com/timwensky/microPlasma.git</repository>
 
   <releases>
+    <release version="2.1.0" date="2026-12-17" tag="v2.1.0" url="https://github.com/timwensky/microPlasma/releases/download/v2.1.0/WyEASE.microPlasma.2.1.0.pack">
+      The static recycle pool (mP_ENABLE_STATIC_RECYCLE, off by default) is a heap of its own now: free neighbours
+      are joined, and new takes from it when the heap has nothing left. Before, freed dynamic memory could go into
+      the pool and was lost for new. Fixed as well: the kernel did not compile with mP_HEAP_SIZE 0, and with GCC
+      neither with mP_APPLICATION_HEAP 1. With GCC, compile with -fcheck-new, see the overview. The manual is
+      corrected. The configuration is unchanged.
+    </release>
     <release version="2.0.0" date="2026-12-15" tag="v2.0.0" url="https://github.com/timwensky/microPlasma/releases/download/v2.0.0/WyEASE.microPlasma.2.0.0.pack">
       First pack: microPlasma 2.0.0 and its add-on library microPlasma-add 2.0.0
     </release>
@@ -88,7 +95,7 @@
   </conditions>
 
   <components>
-    <bundle Cbundle="microPlasma" Cclass="RTOS" Cversion="2.0.0">
+    <bundle Cbundle="microPlasma" Cclass="RTOS" Cversion="2.1.0">
       <description>microPlasma, a C++ real-time kernel</description>
       <doc>kernel/doc/microPlasma_UserManual.pdf</doc>
 

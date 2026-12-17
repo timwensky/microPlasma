@@ -11,7 +11,7 @@ mP::queue<std::string>          log( 8 );
 mP::queue< mP::queue<int> >     channels( 4 );   // a queue of queues, unremarkable
 ```
 
-Version 2.0.0 · MIT licence · [User manual](doc/microPlasma_UserManual.pdf) · [microplasma.io](https://microplasma.io)
+Version 2.1.0 · MIT licence · [User manual](doc/microPlasma_UserManual.pdf) · [microplasma.io](https://microplasma.io)
 
 ---
 
@@ -180,15 +180,17 @@ library built against it must see the *same* configuration.
 > and the idle hook are `std::function`, and since GCC 12 libstdc++ guards
 > `std::function` with `_GLIBCXX_HOSTED`. The flag removes it silently and the
 > kernel stops compiling. microPlasma needs a hosted libstdc++ — but it takes
-> only four headers from it: `<cstdint>`, `<cstddef>`, `<functional>` and
-> `<type_traits>`.
+> only six headers from it: `<cstdint>`, `<cstddef>`, `<cstdlib>`, `<cstring>`,
+> `<functional>` and `<type_traits>`.
 
 > **microPlasma uses no exceptions and no RTTI.** Its `operator new` returns
 > `nullptr` on exhaustion instead of throwing, nothing in the tree catches or
 > unwinds, and the production build on IAR runs with both switched off — on
 > GCC that is `-fno-exceptions -fno-rtti`. Whether your own project enables
 > them is your decision; the kernel does not need them and does not get in
-> the way.
+> the way. With GCC, compile with `-fcheck-new` either way: without it the
+> compiler takes for granted that `new` never returns `nullptr`, drops your
+> check and calls the constructor at address 0.
 
 **4. Set `mP_CORTEX_Mx` and the three NVIC priorities first.** Everything else
 in the configuration can be tuned later; those follow your hardware and your
