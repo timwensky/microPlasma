@@ -91,11 +91,14 @@ namespace mP
  * re-suspend with their remaining timeout.
  */
 template<class T, class A = void>
-class queue final: public object<mC::queue<T, A>>
+class queue;
+
+template<class T>
+class queue<T, void>: public object<mC::queue<T>>
 {
     private:
         using Self = queue;
-        using Core = mC::queue<T, A>;
+        using Core = mC::queue<T>;
 
     public:
         /*
@@ -106,8 +109,8 @@ class queue final: public object<mC::queue<T, A>>
         }
 
         /*
-         * creates a queue for size items; the memory comes from the allocator A. when
-         * that fails the queue has no memory and Size() is 0.
+         * creates a queue for size items with their memory. when that fails the queue
+         * has none and Size() is 0.
          */
         queue( size_t size, mT::create create = mT::create::NONE ): object<Core>( create )
         {
@@ -1728,18 +1731,9 @@ class queue final: public object<mC::queue<T, A>>
 
     public:
         /*
-         * reference cast where only the allocator is different
-         */
-        template<class A2>
-        operator queue<T, A2>& ()
-        {
-            return( reinterpret_cast<queue<T, A2>&>( *this ) );
-        }
-
-        /*
          * as Dispose( this ).
          */
-        void Dispose()
+        void Dispose() final
         {
             Dispose( this );
         }
@@ -1795,7 +1789,7 @@ class queue final: public object<mC::queue<T, A>>
             Dispose( &aQueue );
         }
 
-    private:
+    protected:
         void initialize( uint32_t size )
         {
             Core *qcb_p = this->_ocb_p;
@@ -2095,6 +2089,55 @@ class queue final: public object<mC::queue<T, A>>
             }
 
         }
+
+};
+
+/*
+ * queue of another policy: it takes the memory of its items from A
+ *
+ * it is a queue<T> and brings only its constructors: code written for the default
+ * policy takes it. the policy belongs to the object, not to the handle: every
+ * handle of it, also a queue<T>, takes and gives back the memory there.
+ */
+template<class T, class A>
+class queue final: public queue<T, void>
+{
+    private:
+        using Self = queue;
+        using Core = mC::queue<T>;
+
+    public:
+        /*
+         * creates a queue without memory (Size() 0); it is set up with operator ().
+         */
+        queue( mT::create create = mT::create::NONE ): queue<T, void>( create )
+        {
+            this->_ocb_p->setPolicy( &A::allocate, &A::deallocate );
+        }
+
+        /*
+         * creates a queue for size items with their memory from A.
+         */
+        queue( size_t size, mT::create create = mT::create::NONE ): queue( create )
+        {
+            this->initialize( size );
+        }
+
+        /*
+         * a second handle to the same queue.
+         */
+        queue( const queue& other ): queue<T, void>( other )
+        {
+        }
+
+        queue( queue&& other ): queue( other )
+        {
+        }
+
+        /*
+         * copy-and-swap idiom for handle assignment
+         */
+        mP_COPY_SWAP( Self, Core )
 
 };
 

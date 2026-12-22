@@ -76,10 +76,10 @@ namespace mC
  */
 
 /*
- * core task class
+ * core mailbox class
  */
-template<class T, class A>
-class mailbox final: public component, public allocator<A>
+template<class T>
+class mailbox final: public component, public allocator<>
 {
     public:
         using content_t = typename std::conditional<std::is_trivially_copyable<T>::value, T, T*>::type;

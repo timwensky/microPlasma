@@ -76,10 +76,10 @@ namespace mC
  */
 
 /*
- * core task class
+ * core dynqueue class
  */
-template<class T, uint32_t CHUNK_SIZE, class A>
-class dynqueue final: public component, public allocator<A>
+template<class T, uint32_t CHUNK_SIZE>
+class dynqueue final: public component, public allocator<>
 {
     public:
         struct entry_t: public sll::node<entry_t>

@@ -76,10 +76,10 @@ namespace mC
  */
 
 /*
- * core task class
+ * core stack class
  */
-template<class T, class A>
-class stack final: public component, public allocator<A>
+template<class T>
+class stack final: public component, public allocator<>
 {
     public:
         T              *memory_p;

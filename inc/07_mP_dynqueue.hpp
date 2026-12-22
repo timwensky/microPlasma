@@ -87,25 +87,41 @@ namespace mP
  * mP::queue when it is - a ring costs no allocation per item.
  */
 template<class T, size_t CHUNK_SIZE = 16, size_t MAX_SIZE = SIZE_MAX, class A = void>
-class dynqueue final: public object<mC::dynqueue<T, CHUNK_SIZE, A>>
+class dynqueue;
+
+template<class T, size_t CHUNK_SIZE, size_t MAX_SIZE>
+class dynqueue<T, CHUNK_SIZE, MAX_SIZE, void>: public object<mC::dynqueue<T, CHUNK_SIZE>>
 {
     public:
         typedef T value_type;
 
     private:
         using Self    = dynqueue;
-        using Core    = mC::dynqueue<T, CHUNK_SIZE, A>;
+        using Core    = mC::dynqueue<T, CHUNK_SIZE>;
         using entry_t = typename Core::entry_t;
 
     public:
         /*
          * creates an empty queue with its first chunk of CHUNK_SIZE entries; further
-         * chunks come from the allocator A as items arrive, and go back as they leave.
+         * chunks are allocated as items arrive, and go back as they leave.
          */
         dynqueue( mT::create create = mT::create::NONE ): object<Core>( create )
         {
             initialize();
         }
+
+    protected:
+        /*
+         * as above, with the chunks taken from a and given back to d: the constructor
+         * of a dynqueue of another policy hands over the functions of A.
+         */
+        dynqueue( mT::create create, mC::allocator<>::allocator_t a, mC::allocator<>::deallocator_t d ): object<Core>( create )
+        {
+            this->_ocb_p->setPolicy( a, d );
+            initialize();
+        }
+
+    public:
 
         ~dynqueue()
         {
@@ -623,18 +639,9 @@ class dynqueue final: public object<mC::dynqueue<T, CHUNK_SIZE, A>>
 
     public:
         /*
-         * reference cast where only the allocator is different
-         */
-        template<class A2>
-        operator dynqueue<T, CHUNK_SIZE, MAX_SIZE, A2>& ()
-        {
-            return( reinterpret_cast<dynqueue<T, CHUNK_SIZE, MAX_SIZE, A2>&>( *this ) );
-        }
-
-        /*
          * as Dispose( this ).
          */
-        void Dispose()
+        void Dispose() final
         {
             Dispose( this );
         }
@@ -828,6 +835,47 @@ class dynqueue final: public object<mC::dynqueue<T, CHUNK_SIZE, A>>
             }
 
         }
+
+};
+
+/*
+ * dynqueue of another policy: it takes the memory of its chunks from A
+ *
+ * it is a dynqueue<T, CHUNK_SIZE, MAX_SIZE> and brings only its constructors: code
+ * written for the default policy takes it. the policy belongs to the object, not
+ * to the handle: every handle of it takes and gives back the memory there.
+ */
+template<class T, size_t CHUNK_SIZE, size_t MAX_SIZE, class A>
+class dynqueue final: public dynqueue<T, CHUNK_SIZE, MAX_SIZE, void>
+{
+    private:
+        using Self = dynqueue;
+        using Core = mC::dynqueue<T, CHUNK_SIZE>;
+
+    public:
+        /*
+         * creates an empty queue with its first chunk from A.
+         */
+        dynqueue( mT::create create = mT::create::NONE )
+            : dynqueue<T, CHUNK_SIZE, MAX_SIZE, void>( create, &A::allocate, &A::deallocate )
+        {
+        }
+
+        /*
+         * a second handle to the same dynqueue.
+         */
+        dynqueue( const dynqueue& other ): dynqueue<T, CHUNK_SIZE, MAX_SIZE, void>( other )
+        {
+        }
+
+        dynqueue( dynqueue&& other ): dynqueue( other )
+        {
+        }
+
+        /*
+         * copy-and-swap idiom for handle assignment
+         */
+        mP_COPY_SWAP( Self, Core )
 
 };
 

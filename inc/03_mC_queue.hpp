@@ -76,10 +76,10 @@ namespace mC
  */
 
 /*
- * core task class
+ * core queue class
  */
-template<class T, class A>
-class queue final: public component, public allocator<A>
+template<class T>
+class queue final: public component, public allocator<>
 {
     public:
         T              *membgn_p;

@@ -76,10 +76,9 @@ namespace mC
  */
 
 /*
- * core task class
+ * core mempool class
  */
-template<class A>
-class mempool final: public component, public allocator<A>
+class mempool final: public component, public allocator<>
 {
     public:
         void               *mem_p;

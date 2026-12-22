@@ -86,11 +86,14 @@ namespace mP
  * waiter itself knows whether the freed block covers its request.
  */
 template<class A = void>
-class mempool final: public object<mC::mempool<A>>
+class mempool;
+
+template<>
+class mempool<void>: public object<mC::mempool>
 {
     private:
         using Self = mempool;
-        using Core = mC::mempool<A>;
+        using Core = mC::mempool;
 
     public:
         static constexpr size_t OVERHEAD = mC::heap::OVERHEAD;
@@ -287,7 +290,7 @@ class mempool final: public object<mC::mempool<A>>
         /*
          * as Dispose( this ).
          */
-        void Dispose()
+        void Dispose() final
         {
             Dispose( this );
         }
@@ -346,6 +349,55 @@ class mempool final: public object<mC::mempool<A>>
         {
             Dispose( &aMempool );
         }
+
+};
+
+/*
+ * mempool of another policy: it takes the memory of its region from A
+ *
+ * it is a mempool<> and brings only its constructors: code written for the default
+ * policy takes it. the policy belongs to the object, not to the handle: every
+ * handle of it, also a mempool<>, takes and gives back the memory there.
+ */
+template<class A>
+class mempool final: public mempool<void>
+{
+    private:
+        using Self = mempool;
+        using Core = mC::mempool;
+
+    public:
+        /*
+         * creates a pool without memory; it is set up with operator ().
+         */
+        mempool( mT::create create = mT::create::NONE ): mempool<void>( create )
+        {
+            this->_ocb_p->setPolicy( &A::allocate, &A::deallocate );
+        }
+
+        /*
+         * creates a pool of size bytes from A, as operator () ( size ).
+         */
+        mempool( size_t size, mT::create create = mT::create::NONE ): mempool( create )
+        {
+            this->operator () ( size );
+        }
+
+        /*
+         * a second handle to the same mempool.
+         */
+        mempool( const mempool& other ): mempool<void>( other )
+        {
+        }
+
+        mempool( mempool&& other ): mempool( other )
+        {
+        }
+
+        /*
+         * copy-and-swap idiom for handle assignment
+         */
+        mP_COPY_SWAP( Self, Core )
 
 };
 

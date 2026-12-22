@@ -87,11 +87,14 @@ namespace mP
  * Send() and Overwrite() never allocate.
  */
 template<class T, class A = void>
-class mailbox final: public object<mC::mailbox<T, A>>
+class mailbox;
+
+template<class T>
+class mailbox<T, void>: public object<mC::mailbox<T>>
 {
     private:
         using Self = mailbox;
-        using Core = mC::mailbox<T, A>;
+        using Core = mC::mailbox<T>;
 
     public:
         /*
@@ -777,7 +780,7 @@ class mailbox final: public object<mC::mailbox<T, A>>
         /*
          * as Dispose( this ).
          */
-        void Dispose()
+        void Dispose() final
         {
             Dispose( this );
         }
@@ -844,7 +847,7 @@ class mailbox final: public object<mC::mailbox<T, A>>
             Dispose( &aMailbox );
         }
 
-    private:
+    protected:
         void initialize()
         {
             Core *mcb_p = this->_ocb_p;
@@ -862,6 +865,60 @@ class mailbox final: public object<mC::mailbox<T, A>>
              */
             mcb_p->empty = true;
         }
+
+};
+
+/*
+ * mailbox of another policy: it takes the memory of its slot from A
+ *
+ * it is a mailbox<T> and brings only its constructors: code written for the default
+ * policy takes it. the policy belongs to the object, not to the handle: every
+ * handle of it, also a mailbox<T>, takes and gives back the memory there.
+ */
+template<class T, class A>
+class mailbox final: public mailbox<T, void>
+{
+    private:
+        using Self = mailbox;
+        using Core = mC::mailbox<T>;
+
+    public:
+        /*
+         * creates an empty mailbox with the storage of its slot from A.
+         */
+        mailbox( mT::create create = mT::create::NONE ): mailbox( true, create )
+        {
+        }
+
+        /*
+         * as above; with allocate false without the storage, until operator ().
+         */
+        mailbox( bool allocate, mT::create create = mT::create::NONE ): mailbox<T, void>( false, create )
+        {
+            this->_ocb_p->setPolicy( &A::allocate, &A::deallocate );
+
+            if( allocate )
+            {
+                this->initialize();
+            }
+
+        }
+
+        /*
+         * a second handle to the same mailbox.
+         */
+        mailbox( const mailbox& other ): mailbox<T, void>( other )
+        {
+        }
+
+        mailbox( mailbox&& other ): mailbox( other )
+        {
+        }
+
+        /*
+         * copy-and-swap idiom for handle assignment
+         */
+        mP_COPY_SWAP( Self, Core )
 
 };
 

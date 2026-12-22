@@ -85,11 +85,14 @@ namespace mP
  * other.
  */
 template<class T, class A = void>
-class stack final: public object<mC::stack<T, A>>
+class stack;
+
+template<class T>
+class stack<T, void>: public object<mC::stack<T>>
 {
     private:
         using Self = stack;
-        using Core = mC::stack<T, A>;
+        using Core = mC::stack<T>;
 
     public:
         /*
@@ -101,7 +104,7 @@ class stack final: public object<mC::stack<T, A>>
         }
 
         /*
-         * creates a stack for size items; the memory comes from the allocator A.
+         * creates a stack for size items with their memory.
          */
         stack( size_t size, mT::create create = mT::create::NONE ): object<Core>( create )
         {
@@ -611,18 +614,9 @@ class stack final: public object<mC::stack<T, A>>
 
     public:
         /*
-         * reference cast where only the allocator is different
-         */
-        template<class A2>
-        operator stack<T, A2>& ()
-        {
-            return( reinterpret_cast<stack<T, A2>&>( *this ) );
-        }
-
-        /*
          * as Dispose( this ).
          */
-        void Dispose()
+        void Dispose() final
         {
             Dispose( this );
         }
@@ -678,7 +672,7 @@ class stack final: public object<mC::stack<T, A>>
             Dispose( &aStack );
         }
 
-    private:
+    protected:
         void initialize( uint32_t size )
         {
             Core *scb_p = this->_ocb_p;
@@ -714,6 +708,56 @@ class stack final: public object<mC::stack<T, A>>
             }
 
         }
+
+};
+
+/*
+ * stack of another policy: it takes the memory of its items from A
+ *
+ * it is a stack<T> and brings only its constructors: code written for the default
+ * policy takes it. the policy belongs to the object, not to the handle: every
+ * handle of it, also a stack<T>, takes and gives back the memory there.
+ */
+template<class T, class A>
+class stack final: public stack<T, void>
+{
+    private:
+        using Self = stack;
+        using Core = mC::stack<T>;
+
+    public:
+        /*
+         * creates a stack without memory; set it up with operator () before its first
+         * use.
+         */
+        stack( mT::create create = mT::create::NONE ): stack<T, void>( create )
+        {
+            this->_ocb_p->setPolicy( &A::allocate, &A::deallocate );
+        }
+
+        /*
+         * creates a stack for size items with their memory from A.
+         */
+        stack( size_t size, mT::create create = mT::create::NONE ): stack( create )
+        {
+            this->initialize( size );
+        }
+
+        /*
+         * a second handle to the same stack.
+         */
+        stack( const stack& other ): stack<T, void>( other )
+        {
+        }
+
+        stack( stack&& other ): stack( other )
+        {
+        }
+
+        /*
+         * copy-and-swap idiom for handle assignment
+         */
+        mP_COPY_SWAP( Self, Core )
 
 };
 

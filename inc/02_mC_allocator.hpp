@@ -76,7 +76,9 @@ namespace mC
  */
 
 /*
- * core task class
+ * core allocator class: where memory comes from and where it goes back to. the
+ * global operator new and delete for void, the two functions of A for any other
+ * policy
  */
 template<class A = void>
 class allocator
@@ -104,6 +106,16 @@ class allocator
                 d = &A::deallocate;
             }
 
+        }
+
+        /*
+         * the two functions of another policy. for a new object, before it takes
+         * any memory.
+         */
+        void setPolicy( allocator_t allocate, deallocator_t deallocate )
+        {
+            a = allocate;
+            d = deallocate;
         }
 
 };
